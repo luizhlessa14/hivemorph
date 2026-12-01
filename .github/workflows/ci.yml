@@ -1,0 +1,40 @@
+name: HiveMorph CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest
+
+      - name: Run unit tests
+        run: python -m pytest -v
+
+      - name: Run fault-injection benchmark
+        run: python sim/run_benchmark.py --scenario rotor_degradation --agents 5
+
+  cpp-core-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build C++20 core library
+        run: cmake --build build --parallel
