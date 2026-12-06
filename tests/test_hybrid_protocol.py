@@ -43,6 +43,7 @@ def test_hybrid_pipeline_uses_measured_positions_and_lookahead(core_library, mon
     forecasts = []
     residual_inputs = []
     projections = []
+    vertical_corrections = []
     serialized_samples = set()
     nav = pipeline.sample_navigation
     encode = pipeline.encode_hybrid_sample
@@ -99,6 +100,16 @@ def test_hybrid_pipeline_uses_measured_positions_and_lookahead(core_library, mon
         forecasts.append(tick)
         return original_predict(self, position, velocity, tick, horizon)
 
+    original_correction = HybridWindInbox.correction
+    def correction(self, forecast, *, axis_valid=(True, True, True), **kwargs):
+        value = original_correction(self, forecast, axis_valid=axis_valid, **kwargs)
+        if value[2]:
+            assert axis_valid[2] and not self.last_result.local_fault[self.index]
+            assert 1 in self.last_result.regime[2]
+            assert abs(forecast.mean[2]) > 2.5*forecast.variance[2]**.5
+            vertical_corrections.append(value[2])
+        return value
+    monkeypatch.setattr(HybridWindInbox, 'correction', correction)
     monkeypatch.setattr(pipeline.ResidualEstimator3D, 'update', measured_update)
     monkeypatch.setattr(pipeline.MixerProjector, 'project', project)
     monkeypatch.setattr(HybridWindInbox, 'predict_future', predict)
@@ -108,7 +119,7 @@ def test_hybrid_pipeline_uses_measured_positions_and_lookahead(core_library, mon
                                scenario='wind', environment='shear', aggregation='hybrid', spectral_window=4,
                                loss=0, max_delay=0)
     assert encoded and forecasts and projections and result.hybrid_windows > 0 and result.hybrid_ready > 0 and result.hybrid_predictions > 0
-    assert result.axis_fusions[2] == 0  # no direct Z injection by the hybrid path
+    assert result.axis_fusions[2] == len(vertical_corrections)  # every Z fusion passed local/smooth/SNR checks
 
 
 def test_hybrid_complete_loss_falls_back_to_solo(core_library):
@@ -159,23 +170,35 @@ def test_fault_sample_does_not_publish_invalid_z():
     assert fault and residual[2] == 0 and residual[0] != 0 and residual[1] != 0
 
 
-def test_xy_gate_hard_conditions_and_hysteresis():
+def test_soft_gate_per_axis_and_persistent_validated_field():
     from types import SimpleNamespace
     inbox = HybridWindInbox.__new__(HybridWindInbox)
-    inbox.last_result = SimpleNamespace(status=1, largest=(2., 2., 2.), critical=(1., 1., 1.))
-    inbox.last_processed = 1
-    inbox._gate_streak = [0, 0]
-    inbox._gate_sequence = -1
-    prediction = SimpleNamespace(used_axis=(2, 2, 2), mean=(2., .01, 0.), variance=(.01, .01, 1.))
-    assert inbox.correction_xy(prediction, (0., 0., 0.)) == (0., 0.)
-    assert inbox.correction_xy(prediction, (0., 0., 0.)) == (0., 0.)
-    inbox.last_processed = 2
-    assert inbox.correction_xy(prediction, (0., 0., 0.))[0] > 0
-    inbox.last_result = SimpleNamespace(status=1, largest=(1., 2., 2.), critical=(1., 1., 1.))
-    assert inbox.correction_xy(prediction, (0., 0., 0.)) == (0., 0.)
-    inbox.last_result = SimpleNamespace(status=1, largest=(2., 2., 2.), critical=(1., 1., 1.))
-    inbox.last_processed = 3
-    assert inbox.correction_xy(prediction, (0., 0., 0.)) == (0., 0.)
+    inbox.index = 0
+    inbox.last_result = SimpleNamespace(status=1, largest=(2., 2., 2.), critical=(1., 1., 1.),
+                                        local_fault=(False,), regime=((0,), (0,), (1,)))
+    prediction = SimpleNamespace(used_axis=(2, 2, 2), recent_validated_axis=(2, 2, 2),
+                                 mean=(2., .01, 1.), variance=(.01, .01, .01))
+    actual = inbox.correction(prediction)
+    assert actual[0] == pytest.approx(.1*2*(1-1.8*.1/(2+1e-12))/1.01)
+    assert actual[1] == 0.
+    assert actual[2] == pytest.approx(.1*(1-2.5*.1/(1+1e-12))/1.01)
+    assert inbox.correction(prediction, axis_valid=(True, True, False))[2] == 0.
+    inbox.last_result.local_fault = (True,)
+    assert inbox.correction(prediction)[2] == 0.
+    inbox.last_result.local_fault = (False,)
+    # Continuous onset around the XY threshold; no hard jump at k*std.
+    prediction.mean = (1.8*.1-1e-6, .01, 1.)
+    assert inbox.correction(prediction)[0] == 0.
+    prediction.mean = (1.8*.1+1e-6, .01, 1.)
+    assert 0. < inbox.correction(prediction)[0] < 2e-7
+    prediction.mean = (2., .01, 1.)
+    inbox.last_result = SimpleNamespace(status=1, largest=(1., 1., 1.), critical=(1., 1., 1.),
+                                        local_fault=(False,), regime=((0,), (0,), (0,)))
+    # Validated recent anchors preserve XY despite bulk, but Z needs smooth mode.
+    assert inbox.correction(prediction)[0] == actual[0]
+    assert inbox.correction(prediction)[2] == 0.
+    prediction.recent_validated_axis = (0, 0, 0)
+    assert inbox.correction(prediction) == (0., 0., 0.)
 
 
 def test_visualization_observer_does_not_change_pipeline(core_library):

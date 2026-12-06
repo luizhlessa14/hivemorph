@@ -27,6 +27,15 @@ int main() {
     SpatialResult robust{};
     if (!spatial_diagnostics_robust(4,p.data(),v.data(),z.data(),1,5,.01,robust) ||
         robust.divergence[0]!=0. || robust.divergence[3]!=100.) return 9;
+    // Peeling stops as soon as the attacker is removed and the restricted
+    // mode becomes smooth. No heap is used in the routine itself.
+    const double scale=std::sqrt(12.);
+    v[0]=v[1]=v[2]=1./scale; v[3]=-3./scale;
+    std::array<bool,kMaxDrones> none{}; PeelingResult peeled{};
+    auto peel_before=allocations.load();
+    if (!peel_spatial_mode(4,p.data(),v.data(),z.data(),1,5,.01,.35,3,3,none,peeled) ||
+        !peeled.removed[3] || peeled.removed[0] || peeled.removed[1] || peeled.removed[2] ||
+        peeled.initial_energy<=.35 || peeled.final_energy>1e-12 || allocations.load()!=peel_before) return 10;
     r.dirichlet=123;
     if (spatial_diagnostics(4,p.data(),v.data(),z.data(),0,5,.01,r) || r.dirichlet!=123) return 2;
     for (std::size_t i=0;i<32;++i) { p[i]={i*.01,0,0}; v[i]=1/std::sqrt(32.); z[i]=std::sin(i); }

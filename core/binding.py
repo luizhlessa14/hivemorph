@@ -385,7 +385,8 @@ class HybridUpdate:
 
 class _HybridPrediction(ctypes.Structure):
     _fields_ = [('mean', ctypes.c_double*3), ('variance', ctypes.c_double*3),
-                ('used_axis', ctypes.c_size_t*3), ('active', ctypes.c_size_t)]
+                ('used_axis', ctypes.c_size_t*3), ('active', ctypes.c_size_t),
+                ('recent_validated_axis', ctypes.c_size_t*3)]
 
 
 @dataclass(frozen=True)
@@ -394,6 +395,7 @@ class MaskedRbfPrediction:
     variance: tuple
     used_axis: tuple
     active: int
+    recent_validated_axis: tuple
 
     @property
     def used(self):
@@ -435,9 +437,9 @@ class SpatialRbfFilter:
             create = self._lib.hm_hybrid_create_masked
             create.argtypes = self._lib.hm_hybrid_create.argtypes
             create.restype = ctypes.c_void_p
-            self._lib.hm_hybrid_predict_masked.argtypes = [ctypes.c_void_p, ctypes.c_size_t, dp, ctypes.c_size_t,
+            self._lib.hm_hybrid_predict_v2.argtypes = [ctypes.c_void_p, ctypes.c_size_t, dp, ctypes.c_size_t,
                                                            ctypes.c_double, ctypes.POINTER(_HybridPrediction)]
-            self._lib.hm_hybrid_predict_masked.restype = ctypes.c_int
+            self._lib.hm_hybrid_predict_v2.restype = ctypes.c_int
         self._handle = create(nodes, window, (ctypes.c_double*3)(*sigma), 3, length, radius, min_degree)
         if not self._handle:
             raise ValueError('invalid hybrid configuration')
@@ -475,10 +477,11 @@ class SpatialRbfFilter:
             raise ValueError('invalid owner or position')
         if self.masked:
             out = _HybridPrediction()
-            if self._lib.hm_hybrid_predict_masked(self._require(), owner, (ctypes.c_double*3)(*position),
+            if self._lib.hm_hybrid_predict_v2(self._require(), owner, (ctypes.c_double*3)(*position),
                                                    3, timestamp, ctypes.byref(out)) != 1:
                 raise ValueError('invalid hybrid query')
-            return MaskedRbfPrediction(tuple(out.mean), tuple(out.variance), tuple(out.used_axis), out.active)
+            return MaskedRbfPrediction(tuple(out.mean), tuple(out.variance), tuple(out.used_axis), out.active,
+                                       tuple(out.recent_validated_axis))
         out = _RbfOutput()
         if self._lib.hm_hybrid_predict(self._require(), owner, (ctypes.c_double*3)(*position),
                                        3, timestamp, ctypes.byref(out)) != 1:

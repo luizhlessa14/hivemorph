@@ -89,6 +89,15 @@ typedef struct hm_hybrid_result {
 } hm_hybrid_result;
 HM_API hm_hybrid* hm_hybrid_create(size_t nodes, size_t window, const double* sigma, size_t sigma_count,
                                     double length, double radius, double min_degree);
+typedef struct hm_peeling_result {
+    unsigned char removed[HM_SPECTRAL_MAX_N];
+    double initial_energy, final_energy;
+} hm_peeling_result;
+HM_API int hm_peel_spatial_mode(size_t nodes, const double* positions, size_t positions_count,
+                                const double* mode, size_t mode_count, const double* innovation, size_t innovation_count,
+                                double length, double radius, double min_degree, double max_energy,
+                                double min_divergence, double min_innovation, hm_peeling_result* output);
+
 /* Opt-in experimental per-axis masking and robust policy. */
 HM_API hm_hybrid* hm_hybrid_create_masked(size_t nodes, size_t window, const double* sigma, size_t sigma_count,
                                           double length, double radius, double min_degree);
@@ -99,6 +108,13 @@ typedef struct hm_hybrid_prediction {
 HM_API int hm_hybrid_predict_masked(const hm_hybrid* filter, size_t excluded_owner,
                                      const double* position, size_t position_count,
                                      double timestamp, hm_hybrid_prediction* output);
+typedef struct hm_hybrid_prediction_v2 {
+    double mean[3], variance[3];
+    size_t used_axis[3], active, recent_validated_axis[3];
+} hm_hybrid_prediction_v2;
+HM_API int hm_hybrid_predict_v2(const hm_hybrid* filter, size_t excluded_owner,
+                                 const double* position, size_t position_count,
+                                 double timestamp, hm_hybrid_prediction_v2* output);
 HM_API void hm_hybrid_destroy(hm_hybrid* filter);
 HM_API int hm_hybrid_reset(hm_hybrid* filter);
 /* node-major xyz; fault flags are local observed hypotheses (0 or 1).

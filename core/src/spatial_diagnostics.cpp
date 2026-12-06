@@ -81,6 +81,54 @@ bool compute(std::size_t n, const Vec3d* positions, const double* mode,
     return true;
 }
 }
+bool peel_spatial_mode(std::size_t n, const Vec3d* p, const double* mode, const double* z,
+                       double length, double radius, double min_degree, double max_energy,
+                       double min_divergence, double min_innovation,
+                       const std::array<bool,kMaxDrones>& already_removed, PeelingResult& out) noexcept {
+    if (!std::isfinite(max_energy) || max_energy<=0. || max_energy>2. ||
+        !std::isfinite(min_divergence) || min_divergence<0. ||
+        !std::isfinite(min_innovation) || min_innovation<0.) return false;
+    // Validate all inputs before compacting, even vertices already removed.
+    SpatialResult validation{};
+    if (!spatial_diagnostics_robust(n,p,mode,z,length,radius,min_degree,validation)) return false;
+    PeelingResult result{}; result.removed=already_removed;
+    bool first=true;
+    for (std::size_t round=0;round<n;++round) {
+        std::array<Vec3d,kMaxDrones> sub_p{};
+        std::array<double,kMaxDrones> sub_v{}, sub_z{};
+        std::array<std::size_t,kMaxDrones> id{};
+        std::size_t count=0; double norm=0.;
+        for (std::size_t i=0;i<n;++i) if (!result.removed[i]) {
+            id[count]=i; sub_p[count]=p[i]; sub_v[count]=mode[i]; sub_z[count]=z[i];
+            norm+=mode[i]*mode[i]; ++count;
+        }
+        if (count==0 || norm<1e-24) { result.final_energy=0.; break; }
+        norm=std::sqrt(norm); for (std::size_t i=0;i<count;++i) sub_v[i]/=norm;
+        SpatialResult graph{};
+        if (!spatial_diagnostics_robust(count,sub_p.data(),sub_v.data(),sub_z.data(),length,radius,min_degree,graph)) return false;
+        if (first) { result.initial_energy=graph.dirichlet; first=false; }
+        result.final_energy=graph.dirichlet;
+        if (graph.dirichlet<=max_energy) break;
+        // Deterministic argmax, lowest original index on ties.
+        std::size_t candidate=0;
+        for (std::size_t i=1;i<count;++i)
+            if (graph.divergence[i]>graph.divergence[candidate]) candidate=i;
+        if (graph.degree[candidate]<min_degree || graph.divergence[candidate]<=min_divergence ||
+            std::abs(sub_z[candidate])<=min_innovation) break;
+        const auto target=id[candidate];
+        std::size_t remaining_neighbors=0, removed_neighbors=0;
+        for (std::size_t j=0;j<n;++j) if (j!=target) {
+            double d2=0.; for (std::size_t a=0;a<3;++a) { const double d=p[target][a]-p[j][a]; d2+=d*d; }
+            if (d2<=radius*radius) {
+                if (result.removed[j]) ++removed_neighbors; else ++remaining_neighbors;
+            }
+        }
+        // S_viz includes the candidate itself: floor((|S_viz|-1)/2).
+        if (removed_neighbors >= remaining_neighbors/2) break;
+        result.removed[target]=true;
+    }
+    out=result; return true;
+}
 bool spatial_diagnostics(std::size_t n, const Vec3d* p, const double* v, const double* z,
                          double length, double radius, double degree, SpatialResult& out) noexcept {
     return compute(n,p,v,z,length,radius,degree,out,false);

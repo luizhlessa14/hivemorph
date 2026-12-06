@@ -1,7 +1,7 @@
 """Integrated 3D/C++/authenticated-hive research benchmark. Never use for flight."""
 from __future__ import annotations
 import argparse
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import math
@@ -99,7 +99,7 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
              velocity_noise: float = 0.002, attitude_noise: float = 0.0002,
              motor_noise: float = 0.0002, aggregation: str = "robust", spectral_window: int = 16,
              attack_count: int = 0, attack_type: str = "extreme", environment: str = "uniform",
-             visualization_sink=None) -> PipelineMetrics:
+             visualization_sink=None, formation="hover") -> PipelineMetrics:
     """Run simultaneous heterogeneous agents with a shared environmental wind.
 
     The legacy C++ estimator is driven by each local IMU/command as diagnostics;
@@ -109,6 +109,10 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     """
     if type(seed) is not int or type(use_hive) is not bool or type(adaptive) is not bool:
         raise ValueError("seed must be an integer and use_hive/adaptive must be boolean")
+    if formation not in ("hover", "column", "isolated_scout"):
+        raise ValueError("invalid research formation")
+    if formation != "hover" and agents != 4:
+        raise ValueError("research formations require four agents")
     if aggregation not in ("robust", "spectral", "hybrid"):
         raise ValueError("aggregation must be robust, spectral or hybrid")
     if aggregation == "hybrid" and spectral_window > 64:
@@ -162,7 +166,10 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     sensors = [random.Random(seed*1009 + i) for i in range(agents)]
     nav_sensors = [random.Random(seed*3001 + i + 0x4E4156) for i in range(agents)]
     links = random.Random(seed ^ 0x48495645)
-    states = [hover_state(p) for _ in ids]
+    target_xy = ([(0.,0.)]*agents if formation == "hover" else
+                 [(0.,0.),(.8,0.),(1.6,0.),(2.4,0.)] if formation == "column" else
+                 [(-4.6,0.),(.5,0.),(1.5,0.),(2.5,0.)])
+    states = [replace(hover_state(p), position_m=(*target_xy[i],1.)) for i in range(agents)]
     estimators = [ResidualEstimator3D(p, seed*101+i) for i in range(agents)]
     wind_nodes = [HiveNode(name, [0.,0.,0.], learning_rate=0.12) for name in ids]
     inboxes = [RobustWindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id})
@@ -194,6 +201,10 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
         cores = [stack.enter_context(CoreModel(library)) for _ in ids]
         for tick in range(steps):
             event = tick >= 100
+            # A preplanned route, not an observed or true state, brings an
+            # isolated scout within neighbor range after the event starts.
+            if formation == "isolated_scout" and event:
+                target_xy[0] = (-1.5,0.)
             for i in range(agents):
                 true_wind = (environment_field.force(states[i].position_m, (tick-100)*dt)
                              if event and scenario in ("wind", "rotor_wind", "heterogeneous") else (0.,0.,0.))
@@ -219,12 +230,14 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                         forecast = inbox.predict_future(observation.position_m, observation.velocity_m_s, tick)
                         if forecast is not None and forecast.used:
                             inbox.prediction_count += 1
-                            correction = inbox.correction_xy(forecast, wind_est)
-                            wind_est = (wind_est[0]+correction[0], wind_est[1]+correction[1], wind_est[2])
-                            for a in range(2):
+                            local_sample = hybrid_samples[i]
+                            valid_z = local_sample is not None and not local_sample[1]
+                            correction = inbox.correction(forecast, axis_valid=(True, True, valid_z))
+                            wind_est = tuple(wind_est[a]+correction[a] for a in range(3))
+                            for a in range(3):
                                 inbox.fusion_count[a] += abs(correction[a]) > 1e-12
                 command, saturated = baseline_control(p, observation, gyro[i], predicted_health, wind_est,
-                                                      max_tilt_rad=math.radians(max_tilt_deg))
+                                                      max_tilt_rad=math.radians(max_tilt_deg), target_xy=target_xy[i])
                 before = states[i]
                 result = step(p, before, command, true_health, true_wind, dt)
                 states[i] = result.state
@@ -263,11 +276,11 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                 tilt = math.degrees(math.acos(max(-1., min(1., rotate(states[i].quaternion, (0., 0., 1.))[2]))))
                 if i >= attack_count:
                     max_tilt = max(max_tilt, tilt)
-                unsafe[i] |= tilt > 45 or not 0 < states[i].position_m[2] < 5 or math.hypot(*states[i].position_m[:2]) > 5
+                unsafe[i] |= tilt > 45 or not 0 < states[i].position_m[2] < 5 or math.hypot(states[i].position_m[0]-target_xy[i][0], states[i].position_m[1]-target_xy[i][1]) > 5
                 if event:
                     is_honest = i >= attack_count
                     count += is_honest
-                    trajectory_sq = sum((states[i].position_m[j] - (1.0 if j == 2 else 0.0))**2 for j in range(3))
+                    trajectory_sq = sum((states[i].position_m[j] - (1.0 if j == 2 else target_xy[i][j]))**2 for j in range(3))
                     squared_trajectory += trajectory_sq * is_honest
                     per_trajectory[i] += trajectory_sq
                     if trajectory_sq > 0.5**2 or tilt > 5.0:
@@ -371,10 +384,14 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                 visualization_sink({
                     "time_s": tick*dt,
                     "measured_positions_m": [list(m[0].position_m) for m in measurements],
+                    "planned_targets_xy": [list(v) for v in target_xy],
                     "visualization_ground_truth": {"positions_m": [list(s.position_m) for s in states]},
                     "hybrid_diagnostics": [None if x is None or x.last_result is None else {
                         "largest": list(x.last_result.largest), "critical": list(x.last_result.critical),
                         "effective": list(x.last_result.effective), "anchors": x.last_result.anchors,
+                        "degree": list(x.last_result.degree), "gamma": list(x.last_result.gamma),
+                        "suspicious": list(x.last_result.suspicious),
+                        "pending_scout": list(x.last_result.pending_scout),
                         "regime": [list(a) for a in x.last_result.regime],
                         "dirichlet": [list(a) for a in x.last_result.dirichlet],
                     } for x in hybrid_inboxes],

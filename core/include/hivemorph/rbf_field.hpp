@@ -25,7 +25,7 @@ struct RbfConfig {
 struct RbfPrediction {
     Vec3d mean{}, variance{};
     std::size_t used{};
-    std::array<std::size_t,3> used_axis{};
+    std::array<std::size_t,3> used_axis{}, recent_validated_axis{};
 };
 
 // Cholesky of the top-left n*n symmetric positive definite matrix.

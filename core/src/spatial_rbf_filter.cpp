@@ -86,7 +86,7 @@ int SpatialRbfFilter::apply(const Vec3d* p,const Vec3d* r,const bool* fault,
     if (!spatial_diagnostics(n,p,basis.data(),z.data(),config_.length,config_.radius,config_.min_degree,geometry)) return -1;
     out.degree=geometry.degree;
     for (std::size_t i=0;i<n;++i) if (geometry.gamma[i]<=.35) scout_pending_[i]=true;
-    std::array<bool,kMaxDrones> mode_risk{};
+    std::array<bool,kMaxDrones> mode_risk{}, peeled{};
     for (std::size_t a=0;a<3;++a) {
         for (std::size_t i=0;i<n;++i) z[i]=standardized[i][a];
         SpatialResult base{};
@@ -110,13 +110,20 @@ int SpatialRbfFilter::apply(const Vec3d* p,const Vec3d* r,const bool* fault,
             else if (participation>0. && 1./participation<=2.) out.regime[a][k]=SpatialMode::localized;
             else if (graph.dirichlet<=config_.max_energy) out.regime[a][k]=SpatialMode::smooth;
             else out.regime[a][k]=SpatialMode::rough;
-            if (a<2 && (out.regime[a][k]==SpatialMode::rough || out.regime[a][k]==SpatialMode::localized))
-                for (std::size_t i=0;i<n;++i)
+            if (a<2 && (out.regime[a][k]==SpatialMode::rough || out.regime[a][k]==SpatialMode::localized)) {
+                if (config_.robust_divergence) {
+                    PeelingResult pr{};
+                    if (!peel_spatial_mode(n,p,modes.modes[a][k].data(),z.data(),config_.length,config_.radius,
+                                           config_.min_degree,config_.max_energy,config_.max_divergence,
+                                           config_.max_innovation,peeled,pr)) return -1;
+                    peeled=pr.removed;
+                } else for (std::size_t i=0;i<n;++i)
                     if (modes.modes[a][k][i]*modes.modes[a][k][i] >= .5/static_cast<double>(n)) mode_risk[i]=true;
+            }
         }
     }
     for (std::size_t i=0;i<n;++i) {
-        bool suspicious=false;
+        bool suspicious=config_.robust_divergence && peeled[i];
         // XY only. A local rotor Z fault must not become an XY accusation.
         for (std::size_t a=0;a<2;++a)
             suspicious |= mode_risk[i] && geometry.degree[i]>0. && std::abs(standardized[i][a])>config_.max_innovation &&
@@ -141,7 +148,7 @@ int SpatialRbfFilter::apply(const Vec3d* p,const Vec3d* r,const bool* fault,
             suspicious=risk_count_[i]>=2;
         }
         out.pending_scout[i]=scout_pending_[i]; out.suspicious[i]=suspicious;
-        out.gamma[i]=(suspicious || (!config_.mask_fault_z && fault[i]) || status==0) ? 0. : (scout_pending_[i] ? .35 : 1.);
+        out.gamma[i]=(peeled[i] || suspicious || (!config_.mask_fault_z && fault[i]) || status==0) ? 0. : (scout_pending_[i] ? .35 : 1.);
     }
     // Invalidate previously admitted samples after independent contradiction or
     // local actuator suspicion. No within-batch sample validates itself.

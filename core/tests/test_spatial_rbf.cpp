@@ -52,4 +52,18 @@ int main() {
     std::sort(timing.begin(),timing.end());
     std::cout << "Masked robust hybrid update + lookahead predict N=8 T=16 anchors=48, mean " << mean << " us, p99 " << timing[989]
               << " us; tracked allocation calls 0; checksum " << sum << '\n';
+    // Exercise actual peeling, not only benign input, under the allocation wrappers.
+    c.nodes=4; c.window=2; SpatialRbfFilter attacked(c);
+    for (std::size_t i=0;i<4;++i) { p[i]={0,0,0}; r[i]={0,0,0}; fault[i]=false; }
+    r[3]={30,0,0};
+    if (attacked.update(p.data(),r.data(),fault.data(),4,0.,o)!=0 ||
+        attacked.update(p.data(),r.data(),fault.data(),4,.1,o)!=1 ||
+        o.gamma[3]!=0. || o.suspicious[3] || o.anchors!=3) return 9;
+    before=allocations.load(); tracking=true;
+    for (int i=0;i<100;++i) {
+        if (attacked.update(p.data(),r.data(),fault.data(),4,(i+2)*.1,o)!=1 ||
+            o.gamma[3]!=0. || !o.suspicious[3]) return 10;
+    }
+    tracking=false;
+    if (allocations.load()!=before) return 11;
 }

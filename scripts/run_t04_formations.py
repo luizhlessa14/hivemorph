@@ -1,0 +1,91 @@
+"""Paired experimental gust column and isolated-scout attack (simulation only)."""
+from __future__ import annotations
+from dataclasses import asdict
+import argparse
+import json
+import math
+from pathlib import Path
+import statistics
+from hive.wind import HybridWindInbox
+from sim.run_integrated import simulate
+
+
+def run_one(seed, mode, formation, library, steps, horizon):
+    frames = []
+    attack = formation == 'isolated_scout'
+    options = dict(seed=seed, library=library, agents=4, steps=steps, formation=formation,
+                   scenario='wind', environment='shear' if attack else 'gust',
+                   attack_count=int(attack), attack_type='extreme', spectral_window=8,
+                   visualization_sink=frames.append)
+    options['use_hive'] = mode in ('hive', 'hybrid')
+    options['adaptive'] = mode != 'baseline'
+    if mode == 'hybrid':
+        options['aggregation'] = 'hybrid'
+    original = HybridWindInbox.predict_future
+    def horizon_override(self, position, velocity, tick, horizon=.2):
+        return original(self, position, velocity, tick, requested_horizon)
+    requested_horizon = horizon
+    HybridWindInbox.predict_future = horizon_override
+    try:
+        result = asdict(simulate(**options))
+    finally:
+        HybridWindInbox.predict_future = original
+    # These post-run scoring operations alone use visualization ground truth.
+    peaks = [0.]*4
+    for frame in frames:
+        if frame['time_s'] < 2.:
+            continue
+        for i, pos in enumerate(frame['visualization_ground_truth']['positions_m']):
+            target = frame['planned_targets_xy'][i]
+            peaks[i] = max(peaks[i], math.hypot(pos[0]-target[0], pos[1]-target[1]))
+    result['per_agent_peak_horizontal_error_m'] = peaks
+    # Only the measured graph diagnostics (not truth) are used for this audit.
+    result['scout_cap_observed'] = any(
+        d and d['pending_scout'][0] and 0 < d['gamma'][0] <= .35
+        for frame in frames for d in frame['hybrid_diagnostics'])
+    result['scout_cap_violation_observed'] = any(
+        d and d['pending_scout'][0] and d['gamma'][0] > .35
+        for frame in frames for d in frame['hybrid_diagnostics'])
+    # Peer-reported synchronized positions, not plant truth. A positive core
+    # degree shows a neighbor existed in that receiver's processed column.
+    result['scout_suspicious_with_neighbor'] = [any(
+        (d := frame['hybrid_diagnostics'][receiver]) and d['degree'][0] > 0 and d['suspicious'][0]
+        for frame in frames) for receiver in (1,2,3)]
+    return result
+
+
+def run(library, seeds=5, steps=400):
+    all_results = {}
+    for formation in ('column', 'isolated_scout'):
+        runs = []
+        for seed in range(seeds):
+            modes = {mode: run_one(seed, mode, formation, library, steps, .2)
+                     for mode in ('baseline','solo','hive','hybrid')}
+            modes['hybrid_no_lookahead'] = run_one(seed, 'hybrid', formation, library, steps, 0.)
+            runs.append({'seed': seed, **modes})
+        all_results[formation] = {
+            'runs': runs,
+            'follower_peak_mean_m': {mode: statistics.mean(
+                run[mode]['per_agent_peak_horizontal_error_m'][i] for run in runs for i in (1,2,3))
+                for mode in ('baseline','solo','hive','hybrid','hybrid_no_lookahead')},
+        }
+    return {'warning': 'Simplified simulation, public keys; no flight or security guarantee.',
+            'settings': {'seeds': list(range(seeds)), 'steps': steps, 'dt': .02, 'loss': .2,
+                         'max_delay': 12, 'send_interval': 5, 'window': 8, 'horizon_s': .2,
+                         'comparison_horizon_s': 0.}, 'formations': all_results}
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--library',type=Path,required=True)
+    parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--seeds',type=int,default=5)
+    parser.add_argument('--steps',type=int,default=400)
+    args=parser.parse_args()
+    result=run(args.library,args.seeds,args.steps)
+    args.output.parent.mkdir(parents=True,exist_ok=True)
+    args.output.write_text(json.dumps(result,indent=2,allow_nan=False)+'\n',encoding='utf-8')
+
+
+if __name__ == '__main__':
+    main()

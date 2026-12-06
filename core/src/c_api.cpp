@@ -154,6 +154,21 @@ int hm_spatial_diagnostics(size_t n, const double* positions, size_t np, const d
     return HM_UPDATED;
 }
 
+int hm_peel_spatial_mode(size_t n, const double* positions, size_t np, const double* mode, size_t nm,
+                         const double* innovation, size_t ni, double length, double radius, double min_degree,
+                         double max_energy, double min_divergence, double min_innovation, hm_peeling_result* out) {
+    if (!positions || !mode || !innovation || !out || n<1 || n>HM_SPECTRAL_MAX_N ||
+        np!=3*n || nm!=n || ni!=n) return HM_ERROR;
+    std::array<hivemorph::Vec3d,HM_SPECTRAL_MAX_N> p{};
+    for (size_t i=0;i<n;++i) for (size_t j=0;j<3;++j) p[i][j]=positions[3*i+j];
+    std::array<bool,HM_SPECTRAL_MAX_N> empty{}; hivemorph::PeelingResult result{};
+    if (!hivemorph::peel_spatial_mode(n,p.data(),mode,innovation,length,radius,min_degree,max_energy,
+                                      min_divergence,min_innovation,empty,result)) return HM_INVALID_SAMPLE;
+    *out={}; out->initial_energy=result.initial_energy; out->final_energy=result.final_energy;
+    for (size_t i=0;i<n;++i) out->removed[i]=result.removed[i];
+    return HM_UPDATED;
+}
+
 int hm_project_mixer_residual(const double* accel, size_t na, const double* torque, size_t nt,
                               const double* columns, size_t nc, hm_mixer_result* out) {
     if (!accel || !torque || !columns || !out || na!=3 || nt!=3 || nc!=24) return HM_ERROR;
@@ -195,6 +210,17 @@ int hm_hybrid_predict_masked(const hm_hybrid* f, size_t owner, const double* p, 
     std::copy(result.mean.begin(),result.mean.end(),out->mean);
     std::copy(result.variance.begin(),result.variance.end(),out->variance);
     std::copy(result.used_axis.begin(),result.used_axis.end(),out->used_axis);
+    out->active=f->value.size(); return HM_UPDATED;
+}
+int hm_hybrid_predict_v2(const hm_hybrid* f, size_t owner, const double* p, size_t np,
+                         double t, hm_hybrid_prediction_v2* out) {
+    if (!f || !p || np!=3 || !out) return HM_ERROR;
+    hivemorph::RbfPrediction result{};
+    if (!f->value.predict(owner,{p[0],p[1],p[2]},t,result)) return HM_INVALID_SAMPLE;
+    std::copy(result.mean.begin(),result.mean.end(),out->mean);
+    std::copy(result.variance.begin(),result.variance.end(),out->variance);
+    std::copy(result.used_axis.begin(),result.used_axis.end(),out->used_axis);
+    std::copy(result.recent_validated_axis.begin(),result.recent_validated_axis.end(),out->recent_validated_axis);
     out->active=f->value.size(); return HM_UPDATED;
 }
 void hm_hybrid_destroy(hm_hybrid* f) { delete f; }

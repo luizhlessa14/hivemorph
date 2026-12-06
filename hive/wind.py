@@ -260,8 +260,6 @@ class HybridWindInbox:
         self.ever_suspicious = [False] * len(self.names)
         self.updates = self.ready = self.prediction_count = 0
         self.fusion_count = [0, 0, 0]
-        self._gate_streak = [0, 0]
-        self._gate_sequence = -1
 
     def close(self):
         self.filter.close()
@@ -303,32 +301,32 @@ class HybridWindInbox:
                                         zip(self.ever_suspicious, self.last_result.suspicious)]
         self.pending = {seq: col for seq, col in self.pending.items() if seq > self.last_processed}
 
-    def correction_xy(self, forecast, local, *, k_snr=3., deadzone=.01):
-        """Hard spectral/SNR gate; activation requires two distinct ready columns.
+    def correction(self, forecast, *, axis_valid=(True, True, True), k_snr_xy=1.8, k_snr_z=2.5):
+        """Soft residual feedforward, not a calibrated or flight-safe controller.
 
-        A failed condition closes immediately, even during hysteresis. Z is not
-        fused: smooth-mode altitude control remains unvalidated.
+        A fresh, uncapped peer anchor with posterior variance below the prior
+        can retain a stable field after its spectral innovation returns to bulk.
+        Z additionally requires an explicitly smooth above-edge spatial mode and
+        a reliable local actuator hypothesis; callers supply local axis_valid.
         """
         result = self.last_result
         if result is None or result.status != 1:
-            self._gate_streak = [0, 0]
-            return (0., 0.)
-        fresh = self.last_processed != self._gate_sequence
-        corrections = []
-        for a in range(2):
-            eligible = (forecast.used_axis[a] > 0 and
-                        result.largest[a] > result.critical[a] and
-                        abs(forecast.mean[a]) >= k_snr*math.sqrt(forecast.variance[a]) and
-                        abs(forecast.mean[a]-local[a]) > deadzone)
+            return (0., 0., 0.)
+        correction = []
+        for axis in range(3):
+            recent = forecast.recent_validated_axis[axis] > 0 and forecast.variance[axis] < 1. - 1e-12
+            eligible = (axis_valid[axis] and forecast.used_axis[axis] > 0 and
+                        (result.largest[axis] > result.critical[axis] or recent))
+            if axis == 2:
+                eligible = eligible and not result.local_fault[self.index] and 1 in result.regime[2]
             if not eligible:
-                self._gate_streak[a] = 0
-            elif fresh:
-                self._gate_streak[a] = min(2, self._gate_streak[a] + 1)
-            delta = forecast.mean[a]-local[a]
-            corrections.append(max(-.2, min(.2, .10*delta/(1.+forecast.variance[a])))
-                               if eligible and self._gate_streak[a] >= 2 else 0.)
-        self._gate_sequence = self.last_processed
-        return tuple(corrections)
+                correction.append(0.)
+                continue
+            mean, std = forecast.mean[axis], math.sqrt(forecast.variance[axis])
+            k = k_snr_z if axis == 2 else k_snr_xy
+            w_ff = mean * max(0., 1. - k*std/(abs(mean)+1e-12))
+            correction.append(max(-.2, min(.2, .10*w_ff/(1.+forecast.variance[axis]))))
+        return tuple(correction)
 
     def predict_future(self, position, velocity, tick, horizon=.2):
         """LODO forecast from measured navigation only; caller bounds correction."""

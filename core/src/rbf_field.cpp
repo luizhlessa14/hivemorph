@@ -102,6 +102,11 @@ bool RbfField::predict(std::size_t exclude, const Vec3d& p, double t, RbfPredict
         std::array<std::size_t,kMaxAnchors> selected{}; std::size_t count=0;
         for (std::size_t i=0;i<n;++i) if (anchors_[ids[i]].valid_axis[axis]) selected[count++]=ids[i];
         result.used_axis[axis]=count;
+        // gamma 1 denotes a connected, accepted (not scout-capped) sample;
+        // it is a heuristic, not an authentication or Byzantine guarantee.
+        for (std::size_t i=0;i<count;++i)
+            if (anchors_[selected[i]].gamma>=1. && t-anchors_[selected[i]].t<=2.)
+                ++result.recent_validated_axis[axis];
         if (!count) { result.variance[axis]=sf2; continue; }
         AnchorMatrix matrix{},l{}; std::array<double,kMaxAnchors> kv{};
         for (std::size_t i=0;i<count;++i) {
