@@ -19,7 +19,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest
+        run: python -m pip install -e ".[dev]"
 
       - name: Run unit tests
         run: python -m pytest -v
@@ -38,3 +38,6 @@ jobs:
 
       - name: Build C++20 core library
         run: cmake --build build --parallel
+
+      - name: Run C++ tests
+        run: ctest --test-dir build --output-on-failure
