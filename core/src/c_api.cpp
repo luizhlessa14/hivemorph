@@ -1,6 +1,7 @@
 #include "hivemorph/c_api.h"
 #include "hivemorph/self_model.hpp"
 #include "hivemorph/spectral_filter.hpp"
+#include "hivemorph/rbf_field.hpp"
 #include <algorithm>
 #include <cmath>
 #include <new>
@@ -12,6 +13,7 @@ struct hm_spectral {
                 double c, double alpha, double local, double kappa)
         : value(n, t, sigma, c, alpha, local, kappa) {}
 };
+struct hm_rbf { hivemorph::RbfField value; explicit hm_rbf(hivemorph::RbfConfig cfg) : value(cfg) {} };
 extern "C" {
 int hm_api_version(void) { return 1; }
 hm_model* hm_create(float lr, float decay) {
@@ -80,5 +82,32 @@ int hm_spectral_update(hm_spectral* model, const double* values, size_t count, h
     std::copy(result.quarantined.begin(),result.quarantined.end(),output->quarantined);
     output->samples=result.samples;
     return status;
+}
+
+hm_rbf* hm_rbf_create(const double* sigma, size_t count, double ls, double lt, double sf,
+                       double jitter, double age, double distance, double scale) {
+    if (!sigma || count != 3) return nullptr;
+    hivemorph::RbfConfig cfg{{sigma[0],sigma[1],sigma[2]},ls,lt,sf,jitter,age,distance,scale};
+    auto* field = new (std::nothrow) hm_rbf(cfg);
+    if (field && !field->value.valid()) { delete field; return nullptr; }
+    return field;
+}
+void hm_rbf_destroy(hm_rbf* field) { delete field; }
+int hm_rbf_reset(hm_rbf* field) {
+    if (!field) return HM_ERROR;
+    field->value.reset(); return 0;
+}
+int hm_rbf_add(hm_rbf* field, size_t owner, const double* p, size_t np, double t,
+               const double* r, size_t nr, double gamma) {
+    if (!field || !p || !r || np!=3 || nr!=3) return HM_ERROR;
+    return field->value.add(owner,{p[0],p[1],p[2]},t,{r[0],r[1],r[2]},gamma) ? HM_UPDATED : HM_INVALID_SAMPLE;
+}
+int hm_rbf_predict(const hm_rbf* field, size_t owner, const double* p, size_t np, double t, hm_rbf_result* out) {
+    if (!field || !p || !out || np!=3) return HM_ERROR;
+    hivemorph::RbfPrediction result{};
+    if (!field->value.predict(owner,{p[0],p[1],p[2]},t,result)) return HM_INVALID_SAMPLE;
+    std::copy(result.mean.begin(), result.mean.end(), out->mean);
+    std::copy(result.variance.begin(), result.variance.end(), out->variance);
+    out->used=result.used; out->active=field->value.size(); return HM_UPDATED;
 }
 }

@@ -183,3 +183,90 @@ class SpectralFilter:
 
     def __del__(self):
         self.close()
+
+
+class _RbfOutput(ctypes.Structure):
+    _fields_ = [('mean', ctypes.c_double * 3), ('variance', ctypes.c_double * 3),
+                ('used', ctypes.c_size_t), ('active', ctypes.c_size_t)]
+
+
+@dataclass(frozen=True)
+class RbfPrediction:
+    mean: tuple
+    variance: tuple
+    used: int
+    active: int
+
+
+class RbfField:
+    """Bounded experimental LODO residual field; caller supplies vetted observations."""
+    def __init__(self, sigma, *, library=None, length_space=2., length_time=3., signal_std=1.,
+                 jitter=1e-8, max_age=10., max_distance=20., advection_scale_s=0.):
+        if len(sigma) != 3:
+            raise ValueError('sigma must contain exactly three values')
+        path = Path(library) if library is not None else default_library_path()
+        try:
+            self._lib = ctypes.CDLL(str(path.resolve()))
+        except OSError as exc:
+            raise RuntimeError(f'cannot load core library at {path}; build it with CMake') from exc
+        self._lib.hm_api_version.argtypes = []
+        self._lib.hm_api_version.restype = ctypes.c_int
+        if self._lib.hm_api_version() != 1:
+            raise RuntimeError("unsupported core ABI version")
+        dp = ctypes.POINTER(ctypes.c_double)
+        self._lib.hm_rbf_create.argtypes = [dp, ctypes.c_size_t] + [ctypes.c_double] * 7
+        self._lib.hm_rbf_create.restype = ctypes.c_void_p
+        self._lib.hm_rbf_destroy.argtypes = [ctypes.c_void_p]
+        self._lib.hm_rbf_destroy.restype = None
+        self._lib.hm_rbf_reset.argtypes = [ctypes.c_void_p]
+        self._lib.hm_rbf_reset.restype = ctypes.c_int
+        self._lib.hm_rbf_add.argtypes = [ctypes.c_void_p, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                        ctypes.c_double, dp, ctypes.c_size_t, ctypes.c_double]
+        self._lib.hm_rbf_add.restype = ctypes.c_int
+        self._lib.hm_rbf_predict.argtypes = [ctypes.c_void_p, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                            ctypes.c_double, ctypes.POINTER(_RbfOutput)]
+        self._lib.hm_rbf_predict.restype = ctypes.c_int
+        self._handle = self._lib.hm_rbf_create((ctypes.c_double*3)(*sigma), 3, length_space, length_time,
+                                               signal_std, jitter, max_age, max_distance, advection_scale_s)
+        if not self._handle:
+            raise ValueError('invalid RBF configuration')
+
+    def _require(self):
+        if not self._handle:
+            raise RuntimeError('RBF field is closed')
+        return self._handle
+
+    def add(self, owner, position, timestamp, residual, gamma=1.):
+        if type(owner) is not int or not 0 <= owner < 32 or len(position) != 3 or len(residual) != 3:
+            raise ValueError('invalid owner or vector dimensions')
+        p, r = (ctypes.c_double*3)(*position), (ctypes.c_double*3)(*residual)
+        if self._lib.hm_rbf_add(self._require(), owner, p, 3, timestamp, r, 3, gamma) != 1:
+            raise ValueError('invalid RBF anchor')
+
+    def predict(self, excluded_owner, position, timestamp):
+        if type(excluded_owner) is not int or not 0 <= excluded_owner < 32 or len(position) != 3:
+            raise ValueError('invalid owner or position dimensions')
+        result = _RbfOutput()
+        if self._lib.hm_rbf_predict(self._require(), excluded_owner, (ctypes.c_double*3)(*position),
+                                    3, timestamp, ctypes.byref(result)) != 1:
+            raise ValueError('invalid RBF query or non-positive covariance')
+        return RbfPrediction(tuple(result.mean), tuple(result.variance), result.used, result.active)
+
+    def reset(self):
+        self._lib.hm_rbf_reset(self._require())
+
+    def close(self):
+        handle = getattr(self, '_handle', None)
+        if handle:
+            self._lib.hm_rbf_destroy(handle)
+            self._handle = None
+
+    def __enter__(self):
+        self._require()
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def __del__(self):
+        self.close()

@@ -38,6 +38,18 @@ HM_API int hm_spectral_reset(hm_spectral* filter);
 /* node-major xyz values, no missing samples. 0 warming, 1 ready, -1 invalid. */
 HM_API int hm_spectral_update(hm_spectral* filter, const double* values, size_t count,
                               hm_spectral_result* output);
+/* Experimental acceleration-residual RBF; not a validated wind velocity estimator. */
+typedef struct hm_rbf hm_rbf;
+typedef struct hm_rbf_result { double mean[3], variance[3]; size_t used, active; } hm_rbf_result;
+HM_API hm_rbf* hm_rbf_create(const double* sigma, size_t sigma_count, double length_space,
+                             double length_time, double signal_std, double jitter, double max_age,
+                             double max_distance, double advection_scale_s);
+HM_API void hm_rbf_destroy(hm_rbf* field);
+HM_API int hm_rbf_reset(hm_rbf* field);
+HM_API int hm_rbf_add(hm_rbf* field, size_t owner, const double* position, size_t position_count,
+                      double timestamp, const double* residual, size_t residual_count, double gamma);
+HM_API int hm_rbf_predict(const hm_rbf* field, size_t excluded_owner, const double* position,
+                          size_t position_count, double timestamp, hm_rbf_result* output);
 #ifdef __cplusplus
 }
 #endif

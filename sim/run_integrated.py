@@ -16,6 +16,7 @@ from hive.wind import RobustWindInbox, SpectralWindInbox, encode_masked_wind, en
 from hive.protocol import ProtocolError
 from sim.math3d import integrate_quaternion, rotate
 from sim.quad3d import QuadParams, hover_state, step
+from sim.wind_field import WindField
 from sim.quad3d_control import KinematicMeasurement, ResidualEstimator3D, baseline_control
 
 
@@ -92,7 +93,7 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
              telemetry_sink=None, max_tilt_deg: float = 25., position_noise: float = 0.002,
              velocity_noise: float = 0.002, attitude_noise: float = 0.0002,
              motor_noise: float = 0.0002, aggregation: str = "robust", spectral_window: int = 16,
-             attack_count: int = 0, attack_type: str = "extreme") -> PipelineMetrics:
+             attack_count: int = 0, attack_type: str = "extreme", environment: str = "uniform") -> PipelineMetrics:
     """Run simultaneous heterogeneous agents with a shared environmental wind.
 
     The legacy C++ estimator is driven by each local IMU/command as diagnostics;
@@ -146,6 +147,7 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
         raise ValueError("send_interval must be an integer in [1, 100]")
 
     p = QuadParams()
+    environment_field = WindField(kind=environment, seed=seed, base_force_n=wind_force)
     ids = [f"uav-{i}" for i in range(agents)]
     # Public deterministic test keys. They provide no real network security.
     keys = {name: hashlib.sha256(("PUBLIC-SIMULATION-ONLY:" + name).encode()).digest() for name in ids}
@@ -164,7 +166,6 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     measurements = [sample_navigation(state, nav_sensors[i], **noise_options) for i, state in enumerate(states)]
     core_ready = [False] * agents
     pending: dict[int, list[tuple[int, bytes]]] = {}
-    wind_truth = tuple(wind_force) if scenario in ("wind", "rotor_wind", "heterogeneous") else (0., 0., 0.)
     sent = lost = delivered = accepted = stale = invalid = masked_z = core_updates = core_invalid = 0
     squared_wind = squared_alt = squared_trajectory = squared_health = squared_tilt = 0.0
     saturated_count = count = 0
@@ -181,8 +182,9 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
         cores = [stack.enter_context(CoreModel(library)) for _ in ids]
         for tick in range(steps):
             event = tick >= 100
-            true_wind = wind_truth if event else (0.,0.,0.)
             for i in range(agents):
+                true_wind = (environment_field.force(states[i].position_m, (tick-100)*dt)
+                             if event and scenario in ("wind", "rotor_wind", "heterogeneous") else (0.,0.,0.))
                 # Heterogeneous case retains the original population; rotor scenarios
                 # inject a single configurable fault into one agent and rotor.
                 if scenario == "heterogeneous":
@@ -338,7 +340,7 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
              gyro_noise=0.0005, accel_noise=0.02, gyro_bias=(0.001,-0.001,0.0005),
              accel_bias=(0.02,-0.01,0.03), max_tilt_deg=25., position_noise=0.002,
              velocity_noise=0.002, attitude_noise=0.0002, motor_noise=0.0002,
-             include_spectral=False, spectral_window=16, attack_count=0, attack_type="extreme") -> dict:
+             include_spectral=False, spectral_window=16, attack_count=0, attack_type="extreme", environment="uniform") -> dict:
     if not seeds or len(seeds) > 20 or len(set(seeds)) != len(seeds) or any(type(s) is not int for s in seeds):
         raise ValueError("seeds must contain 1–20 unique integers")
     if len(seeds)*agents*agents*steps*3 > 3_000_000:
@@ -352,7 +354,7 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
                        gyro_bias=gyro_bias, accel_bias=accel_bias, max_tilt_deg=max_tilt_deg,
                        position_noise=position_noise, velocity_noise=velocity_noise,
                        attitude_noise=attitude_noise, motor_noise=motor_noise,
-                       attack_count=attack_count, attack_type=attack_type, spectral_window=spectral_window)
+                       attack_count=attack_count, attack_type=attack_type, spectral_window=spectral_window, environment=environment)
         runs.append({"seed": seed, "baseline": asdict(simulate(**options, use_hive=False, adaptive=False)),
                      "solo": asdict(simulate(**options, use_hive=False)),
                      "hive": asdict(simulate(**options, use_hive=True))})
@@ -394,10 +396,10 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
     return {"warning": "Simulation only; public test keys, no real transport or flight validation.",
             "vehicle": asdict(QuadParams()), "settings": {"seeds": seeds, "agents": agents, "steps": steps, "dt": dt, "loss": loss,
                          "max_delay_steps": max_delay, "send_interval_steps": send_interval,
-                         "scenario": scenario, "attack_count": attack_count, "attack_type": attack_type,
+                         "scenario": scenario, "environment": environment, "attack_count": attack_count, "attack_type": attack_type,
                          "spectral_window": spectral_window, "include_spectral": include_spectral, "max_tilt_deg": max_tilt_deg, "event_step": 100, "fault_agent": fault_agent,
                          "fault_rotor": fault_rotor, "fault_efficiency": fault_efficiency,
-                         "configured_wind_force_n": wind_force, "applied_event_wind_force_n": applied_wind,
+                         "configured_wind_force_n": wind_force, "applied_event_wind_force_n": applied_wind if environment == "uniform" else None,
                          "gyro_noise_std": gyro_noise,
                          "accel_noise_std": accel_noise, "gyro_bias": gyro_bias, "accel_bias": accel_bias,
                          "position_noise_std_m": position_noise, "velocity_noise_std_m_s": velocity_noise,
@@ -417,6 +419,7 @@ def main() -> None:
     parser.add_argument("--max-delay", type=int, default=12)
     parser.add_argument("--send-interval", type=int, default=5)
     parser.add_argument("--scenario", choices=("healthy", "rotor", "wind", "rotor_wind", "heterogeneous"), default="heterogeneous")
+    parser.add_argument("--environment", choices=("uniform", "shear", "gust", "vortex"), default="uniform")
     parser.add_argument("--spectral", action="store_true")
     parser.add_argument("--spectral-window", type=int, default=16)
     parser.add_argument("--attack-count", type=int, default=0)
@@ -448,7 +451,7 @@ def main() -> None:
                           position_noise=args.position_noise, velocity_noise=args.velocity_noise,
                           attitude_noise=args.attitude_noise, motor_noise=args.motor_noise,
                           include_spectral=args.spectral, spectral_window=args.spectral_window,
-                          attack_count=args.attack_count, attack_type=args.attack_type)
+                          attack_count=args.attack_count, attack_type=args.attack_type, environment=args.environment)
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, allow_nan=False))
