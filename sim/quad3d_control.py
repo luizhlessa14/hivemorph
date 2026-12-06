@@ -109,6 +109,7 @@ class ResidualEstimator3D:
         self.bias = [0., 0., 0.]
         self.variance_accumulator = [0., 0., 0.]
         self.innovation = [0., 0., 0.]
+        self.sample_residual = [0., 0., 0.]
         self.noise_std = [0., 0., 0.]
         self.active = [False, False, False]
         self.output = [0., 0., 0.]
@@ -189,6 +190,7 @@ class ResidualEstimator3D:
         smoothing = -math.expm1(-dt/0.25)
         for i,net in enumerate(self.nets):
             target = clamp(observed[i] - self.bias[i], -5., 5.)
+            self.sample_residual[i] = target
             self.innovation[i] += smoothing*(target-self.innovation[i])
             enter = max(0.08, 3*self.noise_std[i])
             leave = max(0.04, 1.5*self.noise_std[i])

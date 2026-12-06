@@ -8,11 +8,11 @@ import math
 from pathlib import Path
 import random
 import statistics
-from contextlib import ExitStack
+from contextlib import ExitStack, closing as _closing
 
 from core.binding import CoreModel
 from hive.consensus import HiveNode
-from hive.wind import RobustWindInbox, encode_masked_wind
+from hive.wind import RobustWindInbox, SpectralWindInbox, encode_masked_wind, encode_spectral_residual
 from hive.protocol import ProtocolError
 from sim.math3d import integrate_quaternion, rotate
 from sim.quad3d import QuadParams, hover_state, step
@@ -30,6 +30,16 @@ def sample_navigation(state, rng, *, position_noise, velocity_noise, attitude_no
     quaternion = integrate_quaternion(state.quaternion, rotation_error, 1.)
     motors = tuple(max(0., min(1., x + rng.gauss(0., motor_noise))) for x in state.motor_speed)
     return KinematicMeasurement(position, velocity, quaternion), motors
+
+
+def _attack(values, kind, tick, interval):
+    # Adversarial transmitter acts only on its own observable estimate, never truth.
+    if kind == "inverted":
+        return tuple(-v for v in values)
+    if kind == "extreme":
+        return (5., -5., 5.)
+    sign = 1. if (tick//interval) % 2 == 0 else -1.
+    return (4.*sign, -4.*sign, 4.*sign)
 
 
 @dataclass(frozen=True)
@@ -59,6 +69,12 @@ class PipelineMetrics:
     messages_invalid: int
     messages_z_masked: int
     axis_fusions: tuple
+    spectral_windows: int
+    spectral_ready: int
+    spectral_anomalies: tuple
+    spectral_local_faults: tuple
+    spectral_quarantines: tuple
+    spectral_last: tuple
     messages_in_flight: int
     final_local_health: tuple
     final_true_health: tuple
@@ -75,7 +91,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
              gyro_bias=(0.001, -0.001, 0.0005), accel_bias=(0.02, -0.01, 0.03),
              telemetry_sink=None, max_tilt_deg: float = 25., position_noise: float = 0.002,
              velocity_noise: float = 0.002, attitude_noise: float = 0.0002,
-             motor_noise: float = 0.0002) -> PipelineMetrics:
+             motor_noise: float = 0.0002, aggregation: str = "robust", spectral_window: int = 16,
+             attack_count: int = 0, attack_type: str = "extreme") -> PipelineMetrics:
     """Run simultaneous heterogeneous agents with a shared environmental wind.
 
     The legacy C++ estimator is driven by each local IMU/command as diagnostics;
@@ -85,6 +102,10 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     """
     if type(seed) is not int or type(use_hive) is not bool or type(adaptive) is not bool:
         raise ValueError("seed must be an integer and use_hive/adaptive must be boolean")
+    if aggregation not in ("robust", "spectral"):
+        raise ValueError("aggregation must be robust or spectral")
+    if type(spectral_window) is not int or not 2 <= spectral_window <= 128:
+        raise ValueError("spectral_window must be in [2, 128]")
     if use_hive and not adaptive:
         raise ValueError("hive sharing requires adaptive mode")
     if scenario not in ("healthy", "rotor", "wind", "rotor_wind", "heterogeneous"):
@@ -96,6 +117,10 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
         raise ValueError("navigation sensor noise standard deviations must be in [0,1]")
     if not math.isfinite(max_tilt_deg) or not 0 < max_tilt_deg <= 45:
         raise ValueError("max_tilt_deg must be in (0, 45]")
+    if type(attack_count) is not int or not 0 <= attack_count < agents:
+        raise ValueError("attack_count must leave at least one honest agent")
+    if attack_type not in ("extreme", "inverted", "oscillatory"):
+        raise ValueError("invalid attack type")
     if type(fault_agent) is not int or not 0 <= fault_agent < agents:
         raise ValueError("fault_agent must identify an existing agent")
     if type(fault_rotor) is not int or not 0 <= fault_rotor < 4:
@@ -131,7 +156,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     estimators = [ResidualEstimator3D(p, seed*101+i) for i in range(agents)]
     wind_nodes = [HiveNode(name, [0.,0.,0.], learning_rate=0.12) for name in ids]
     inboxes = [RobustWindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id})
-               for node in wind_nodes] if use_hive else []
+               for node in wind_nodes] if use_hive and aggregation == "robust" else []
+    spectral_inboxes = [None] * agents
     gyro = [tuple(gyro_bias[j] + nav_sensors[i].gauss(0, gyro_noise) for j in range(3)) for i in range(agents)]
     noise_options = dict(position_noise=position_noise, velocity_noise=velocity_noise,
                          attitude_noise=attitude_noise, motor_noise=motor_noise)
@@ -195,23 +221,25 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                     latent = estimators[i].latent(measured_motors, next_observation.velocity_m_s)
                     wind_nodes[i].adapt_local(list(latent.environment.wind_accel_m_s2))
                 tilt = math.degrees(math.acos(max(-1., min(1., rotate(states[i].quaternion, (0., 0., 1.))[2]))))
-                max_tilt = max(max_tilt, tilt)
+                if i >= attack_count:
+                    max_tilt = max(max_tilt, tilt)
                 unsafe[i] |= tilt > 45 or not 0 < states[i].position_m[2] < 5 or math.hypot(*states[i].position_m[:2]) > 5
                 if event:
-                    count += 1
+                    is_honest = i >= attack_count
+                    count += is_honest
                     trajectory_sq = sum((states[i].position_m[j] - (1.0 if j == 2 else 0.0))**2 for j in range(3))
-                    squared_trajectory += trajectory_sq
+                    squared_trajectory += trajectory_sq * is_honest
                     per_trajectory[i] += trajectory_sq
                     if trajectory_sq > 0.5**2 or tilt > 5.0:
                         last_unsettled_tick[i] = tick
-                    squared_alt += (states[i].position_m[2]-1.0)**2
-                    squared_tilt += tilt**2
-                    saturated_count += saturated
+                    squared_alt += (states[i].position_m[2]-1.0)**2 * is_honest
+                    squared_tilt += tilt**2 * is_honest
+                    saturated_count += saturated * is_honest
                     per_alt[i] += (states[i].position_m[2]-1.0)**2
                     per_tilt[i] += tilt**2
                     per_saturated[i] += saturated
-                    squared_wind += sum((wind_est[j]-true_wind[j]/p.mass_kg)**2 for j in range(3))/3
-                    squared_health += sum((predicted_health[j]-true_health[j])**2 for j in range(4))/4
+                    squared_wind += sum((wind_est[j]-true_wind[j]/p.mass_kg)**2 for j in range(3))/3 * is_honest
+                    squared_health += sum((predicted_health[j]-true_health[j])**2 for j in range(4))/4 * is_honest
             if use_hive and tick % send_interval == 0:
                 for sender, node in enumerate(wind_nodes):
                     # No broadcast on initialization or rejected local telemetry.
@@ -221,9 +249,30 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                     # it is never represented as a zero-valued wind sample.
                     est = estimators[sender]
                     valid_z = not (est.fault_suspected or max(est.loss) > 0.04)
-                    masked_z += not valid_z
-                    frame = encode_masked_wind(ids[sender], tick, node.latent, node.confidence,
-                                               key=keys[ids[sender]], axis_valid=(True, True, valid_z))
+                    attacker = tick >= 100 and sender < attack_count
+                    if aggregation == "spectral":
+                        # Sigma is calibrated from each receiver's observed residuals,
+                        # never from injected simulator noise or true fault/wind.
+                        if agents < 2 or est.calibration_samples < 50:
+                            continue
+                        if spectral_inboxes[sender] is None:
+                            inbox = SpectralWindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id},
+                                own_key=keys[ids[sender]], sigma=tuple(max(.005, v) for v in est.noise_std),
+                                library=library, window=spectral_window, ttl_steps=max(60, max_delay+send_interval))
+                            spectral_inboxes[sender] = stack.enter_context(_closing(inbox))
+                        values = tuple(est.sample_residual)
+                        if attacker:
+                            values = _attack(values, attack_type, tick, send_interval)
+                        frame = encode_spectral_residual(ids[sender], tick, values, node.confidence, key=keys[ids[sender]])
+                        spectral_inboxes[sender].add_local(frame, tick)
+                    else:
+                        values = tuple(node.latent)
+                        if attacker:
+                            values = _attack(values, attack_type, tick, send_interval)
+                            valid_z = True  # malicious sender falsely claims validity
+                        masked_z += not valid_z
+                        frame = encode_masked_wind(ids[sender], tick, values, node.confidence,
+                                                   key=keys[ids[sender]], axis_valid=(True, True, valid_z))
                     for recipient in range(agents):
                         if recipient == sender:
                             continue
@@ -236,17 +285,31 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
             for recipient, frame in pending.pop(tick, []):
                 delivered += 1
                 try:
-                    if inboxes[recipient].receive(frame, now=tick):
+                    target_inbox = inboxes[recipient] if aggregation == "robust" else spectral_inboxes[recipient]
+                    if target_inbox is None:
+                        stale += 1
+                        continue
+                    if target_inbox.receive(frame, now=tick):
                         accepted += 1
                     else:
                         stale += 1
                 except ProtocolError:
                     # Malformed, forged, wrong-schema or out-of-range traffic is dropped.
                     invalid += 1
-            for i, inbox in enumerate(inboxes):
+            active_inboxes = inboxes if aggregation == "robust" else spectral_inboxes
+            for i, inbox in enumerate(active_inboxes):
+                if inbox is None:
+                    continue
                 est = estimators[i]
                 reliable_z = not (est.fault_suspected or max(est.loss) > 0.04)
                 inbox.fuse(tick, axis_valid=(True, True, reliable_z))
+        active_inboxes = [x for x in (inboxes if aggregation == "robust" else spectral_inboxes) if x is not None]
+        spectral_windows = sum(x.updates for x in spectral_inboxes if x is not None)
+        spectral_ready = sum(x.ready for x in spectral_inboxes if x is not None)
+        spectral_anomalies = tuple(tuple(x.last_result.anomaly) if x is not None and x.last_result else () for x in spectral_inboxes)
+        spectral_local_faults = tuple(tuple(x.last_result.local_fault) if x is not None and x.last_result else () for x in spectral_inboxes)
+        spectral_quarantines = tuple(tuple(x.ever_quarantined) if x is not None else () for x in spectral_inboxes)
+        spectral_last = tuple(asdict(x.last_result) if x is not None and x.last_result else None for x in spectral_inboxes)
         final_core = tuple(core.state()[0] for core in cores)
     # A recovered trajectory must remain in the tight envelope to the end,
     # including at least one second of observations. Unrecovered is None.
@@ -255,14 +318,15 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     return PipelineMetrics(math.sqrt(squared_wind/count), math.sqrt(squared_alt/count),
                            math.sqrt(squared_trajectory/count),
                            tuple(math.sqrt(v/(steps-100)) for v in per_trajectory), recovery,
-                           math.sqrt(squared_tilt/count), max_tilt, saturated_count/count, sum(unsafe),
+                           math.sqrt(squared_tilt/count), max_tilt, saturated_count/count, sum(unsafe[attack_count:]),
                            tuple(math.sqrt(v/(steps-100)) for v in per_alt),
                            tuple(math.sqrt(v/(steps-100)) for v in per_tilt),
                            tuple(v/(steps-100) for v in per_saturated), tuple(unsafe),
                            math.sqrt(squared_health/count),
-                           max(math.hypot(*state.position_m[:2]) for state in states),
+                           max(math.hypot(*state.position_m[:2]) for state in states[attack_count:]),
                            core_updates, core_invalid, sent, lost, delivered, accepted, stale, invalid, masked_z,
-                           tuple(sum(inbox.fusion_count[i] for inbox in inboxes) for i in range(3)),
+                           tuple(sum(inbox.fusion_count[i] for inbox in active_inboxes) for i in range(3)),
+                           spectral_windows, spectral_ready, spectral_anomalies, spectral_local_faults, spectral_quarantines, spectral_last,
                            sum(len(x) for x in pending.values()),
                            tuple(est.efficiency() for est in estimators), tuple(final_true_health), final_core,
                            tuple(tuple(node.latent) for node in wind_nodes))
@@ -273,7 +337,8 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
              fault_agent=0, fault_rotor=0, fault_efficiency=0.6, wind_force=(0.4,-0.2,-0.6),
              gyro_noise=0.0005, accel_noise=0.02, gyro_bias=(0.001,-0.001,0.0005),
              accel_bias=(0.02,-0.01,0.03), max_tilt_deg=25., position_noise=0.002,
-             velocity_noise=0.002, attitude_noise=0.0002, motor_noise=0.0002) -> dict:
+             velocity_noise=0.002, attitude_noise=0.0002, motor_noise=0.0002,
+             include_spectral=False, spectral_window=16, attack_count=0, attack_type="extreme") -> dict:
     if not seeds or len(seeds) > 20 or len(set(seeds)) != len(seeds) or any(type(s) is not int for s in seeds):
         raise ValueError("seeds must contain 1–20 unique integers")
     if len(seeds)*agents*agents*steps*3 > 3_000_000:
@@ -286,21 +351,25 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
                        wind_force=wind_force, gyro_noise=gyro_noise, accel_noise=accel_noise,
                        gyro_bias=gyro_bias, accel_bias=accel_bias, max_tilt_deg=max_tilt_deg,
                        position_noise=position_noise, velocity_noise=velocity_noise,
-                       attitude_noise=attitude_noise, motor_noise=motor_noise)
+                       attitude_noise=attitude_noise, motor_noise=motor_noise,
+                       attack_count=attack_count, attack_type=attack_type, spectral_window=spectral_window)
         runs.append({"seed": seed, "baseline": asdict(simulate(**options, use_hive=False, adaptive=False)),
                      "solo": asdict(simulate(**options, use_hive=False)),
                      "hive": asdict(simulate(**options, use_hive=True))})
+        if include_spectral:
+            runs[-1]["spectral"] = asdict(simulate(**options, use_hive=True, aggregation="spectral"))
+    modes = ("baseline", "solo", "hive", "spectral") if include_spectral else ("baseline", "solo", "hive")
     summary = {}
-    for mode in ("baseline", "solo", "hive"):
+    for mode in modes:
         summary[mode] = {name: statistics.mean(run[mode][name] for run in runs)
                          for name in ("wind_rmse_m_s2", "altitude_rmse_m", "trajectory_rmse_m", "tilt_rmse_deg", "max_tilt_deg",
                                       "saturation_fraction", "unsafe_agents", "health_rmse", "max_horizontal_drift_m")}
-    for mode in ("baseline", "solo", "hive"):
-        recovery_values = [value for run in runs for value in run[mode]["per_agent_recovery_s"] if value is not None]
+    for mode in modes:
+        recovery_values = [value for run in runs for value in run[mode]["per_agent_recovery_s"][attack_count:] if value is not None]
         summary[mode]["recovery_mean_s_recovered_only"] = statistics.mean(recovery_values) if recovery_values else None
         summary[mode]["recovered_agents"] = len(recovery_values)
-        summary[mode]["total_agents"] = len(runs)*agents
-        summary[mode]["failure_rate"] = sum(run[mode]["unsafe_agents"] for run in runs)/(len(runs)*agents)
+        summary[mode]["total_agents"] = len(runs)*(agents-attack_count)
+        summary[mode]["failure_rate"] = sum(run[mode]["unsafe_agents"] for run in runs)/(len(runs)*(agents-attack_count))
     summary["paired_regressions"] = {
         mode: {metric: sum(run[mode][metric] > run[reference][metric] + 1e-9 for run in runs)
                for metric in ("trajectory_rmse_m", "altitude_rmse_m", "tilt_rmse_deg", "unsafe_agents")}
@@ -308,10 +377,10 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
     for mode, reference in (("solo", "baseline"), ("hive", "solo")):
         summary["paired_regressions"][mode]["agent_trajectory_rmse_m"] = sum(
             run[mode]["per_agent_trajectory_rmse_m"][i] > run[reference]["per_agent_trajectory_rmse_m"][i] + 1e-9
-            for run in runs for i in range(agents))
+            for run in runs for i in range(attack_count, agents))
         summary["paired_regressions"][mode]["agent_altitude_rmse_m"] = sum(
             run[mode]["per_agent_altitude_rmse_m"][i] > run[reference]["per_agent_altitude_rmse_m"][i] + 1e-9
-            for run in runs for i in range(agents))
+            for run in runs for i in range(attack_count, agents))
     if scenario in ("rotor", "rotor_wind"):
         for mode in ("baseline", "solo", "hive"):
             summary[mode]["fault_agent_altitude_rmse_m"] = statistics.mean(
@@ -325,7 +394,8 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
     return {"warning": "Simulation only; public test keys, no real transport or flight validation.",
             "vehicle": asdict(QuadParams()), "settings": {"seeds": seeds, "agents": agents, "steps": steps, "dt": dt, "loss": loss,
                          "max_delay_steps": max_delay, "send_interval_steps": send_interval,
-                         "scenario": scenario, "max_tilt_deg": max_tilt_deg, "event_step": 100, "fault_agent": fault_agent,
+                         "scenario": scenario, "attack_count": attack_count, "attack_type": attack_type,
+                         "spectral_window": spectral_window, "include_spectral": include_spectral, "max_tilt_deg": max_tilt_deg, "event_step": 100, "fault_agent": fault_agent,
                          "fault_rotor": fault_rotor, "fault_efficiency": fault_efficiency,
                          "configured_wind_force_n": wind_force, "applied_event_wind_force_n": applied_wind,
                          "gyro_noise_std": gyro_noise,
@@ -347,6 +417,10 @@ def main() -> None:
     parser.add_argument("--max-delay", type=int, default=12)
     parser.add_argument("--send-interval", type=int, default=5)
     parser.add_argument("--scenario", choices=("healthy", "rotor", "wind", "rotor_wind", "heterogeneous"), default="heterogeneous")
+    parser.add_argument("--spectral", action="store_true")
+    parser.add_argument("--spectral-window", type=int, default=16)
+    parser.add_argument("--attack-count", type=int, default=0)
+    parser.add_argument("--attack-type", choices=("extreme", "inverted", "oscillatory"), default="extreme")
     parser.add_argument("--max-tilt-deg", type=float, default=25.)
     parser.add_argument("--position-noise", type=float, default=.002)
     parser.add_argument("--velocity-noise", type=float, default=.002)
@@ -372,7 +446,9 @@ def main() -> None:
                           gyro_noise=args.gyro_noise, accel_noise=args.accel_noise,
                           gyro_bias=args.gyro_bias, accel_bias=args.accel_bias, max_tilt_deg=args.max_tilt_deg,
                           position_noise=args.position_noise, velocity_noise=args.velocity_noise,
-                          attitude_noise=args.attitude_noise, motor_noise=args.motor_noise)
+                          attitude_noise=args.attitude_noise, motor_noise=args.motor_noise,
+                          include_spectral=args.spectral, spectral_window=args.spectral_window,
+                          attack_count=args.attack_count, attack_type=args.attack_type)
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, allow_nan=False))

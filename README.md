@@ -15,7 +15,7 @@ HiveMorph is an **early research prototype** exploring local adaptation and shar
 - A dependency-free, online-trained two-input multilayer perceptron for this experiment, and a batch evaluation program for multiple seeds and fault levels.
 - An initial 3D rigid-body quadrotor simulator with an experimental attitude/altitude controller and hybrid rotor/wind residual estimator. It includes experimental horizontal position feedback but is not validated for flight.
 - An offline CSV telemetry validator and time-split neural residual evaluation, with a synthetic telemetry export.
-- An integrated simulation connecting the C++ estimator through a C ABI, multi-agent 3D physics and authenticated environmental-only hive frames over simulated lossy/reordering links.
+- An integrated simulation connecting the C++ estimator through a C ABI, multi-agent 3D physics and authenticated hive frames over simulated lossy/reordering links. An experimental bounded C++ spectral aggregator is optional; it can falsely quarantine healthy peers and is not a security guarantee.
 - Automated tests for both implementations and the vertical experiment.
 
 The integrated benchmark connects the C++ diagnostics, Python 3D simulator and in-memory hive protocol; it has no real network transport or flight-stack integration. There is no MAVLink bridge, SITL integration, embedded neural inference, validated real-world fault identification or validated flight controller. See [the development plan](docs/plan.md).
@@ -79,11 +79,12 @@ The simulation compares baseline and experimental adaptive attitude/altitude con
 
 ```sh
 python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5
+python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --spectral --attack-count 1 --attack-type inverted
 python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --agents 1 --scenario healthy
 python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --agents 1 --scenario rotor --fault-rotor 0
 ```
 
-The Linux examples compare baseline, solo-adaptive and hive modes, including single-agent healthy and rotor-fault scenarios. The heterogeneous default uses a shared wind and simulated loss, variable delay and reordering. Only a typed world-frame wind vector is sent; rotor health and the C++ legacy latent remain local. The C++ core supplies diagnostics and a valid-sample broadcast gate, not flight control. HMAC keys are public simulation-only keys. See [the integrated pipeline](docs/integrated-pipeline.md) for semantics, paired healthy/heterogeneous/degraded-network results, and limitations. In the current paired benchmark healthy fallback removes the observed nominal regression, while a smaller altitude regression remains under heterogeneous faults; neither absence of negative transfer nor flight safety is established.
+The Linux examples compare baseline, solo-adaptive and hive modes, including single-agent healthy and rotor-fault scenarios. The heterogeneous default uses a shared wind and simulated loss, variable delay and reordering. The robust mode sends a typed wind vector with validity masks; the spectral mode sends typed raw force residuals, which can contain fault-related signals. Rotor-health states and the C++ legacy latent remain local. The C++ core supplies diagnostics and a valid-sample broadcast gate, not flight control. HMAC keys are public simulation-only keys. See [the integrated pipeline](docs/integrated-pipeline.md) for semantics, paired healthy/heterogeneous/degraded-network results, and limitations. In the current paired benchmark healthy fallback removes the observed nominal regression, while a smaller altitude regression remains under heterogeneous faults; neither absence of negative transfer nor flight safety is established.
 
 ## Reproducible integrated demo
 
@@ -93,7 +94,7 @@ After the CMake build, run:
 python -m scripts.run_mvp_demo --library build/libhivemorph_c_api.so --output build/mvp-demo --seeds 2
 ```
 
-This runs the paired 3D/C++/authenticated-hive benchmark and records actual simulated IMU-style samples from separate flights. It validates and converts them, replays each into a fresh native core, and writes `report.json`, `report.md`, `synthetic_imu.csv` and `world_telemetry.csv`. It is offline and never connects to hardware. The adapter accepts explicitly normalized FLU/ENU CSV, not raw MAVLink; commands are not assumed to be motor states. See [telemetry](docs/telemetry.md). Healthy regression and negative transfer remain unresolved.
+This runs the paired 3D/C++/authenticated-hive benchmark and records actual simulated IMU-style samples from separate flights. It validates and converts them, replays each into a fresh native core, and writes `report.json`, `report.md`, `synthetic_imu.csv` and `world_telemetry.csv`. It is offline and never connects to hardware. The adapter accepts explicitly normalized FLU/ENU CSV, not raw MAVLink; commands are not assumed to be motor states. See [telemetry](docs/telemetry.md). Healthy regression and negative transfer remain unresolved in general; see [spectral evaluation](docs/spectral-filter.md) for false positives and adversarial limitations.
 
 ## Offline telemetry
 

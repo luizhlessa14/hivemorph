@@ -43,6 +43,9 @@ jobs:
           python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --scenario heterogeneous --loss 0.2 --max-delay 12
           python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --scenario heterogeneous --loss 0.7 --max-delay 40
 
+      - name: Run spectral attack smoke test
+        run: python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --spectral --scenario heterogeneous --attack-count 1 --attack-type extreme
+
       - name: Compare integrated healthy and rotor-fault flights
         run: |
           python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --agents 1 --scenario healthy

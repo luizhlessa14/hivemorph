@@ -22,7 +22,7 @@ All multi-byte values use network byte order (big-endian). A frame has exactly t
 
 The maximum frame length is 133 bytes. Each reconstructed value (`payload * scale`) must be finite and within ±1,000,000; the scale also cannot exceed 1,000,000. These are numerical guardrails, not safety or trust guarantees.
 
-Schema `1` is reserved for the synthetic vector experiment in `sim/run_benchmark.py`. Schema `2` is the original three-value world-frame wind experiment. The current integrated pipeline uses schema `3`: three world-frame wind-acceleration values in m/s² followed by three binary validity masks. A masked coordinate has a zero placeholder and must not be interpreted as a wind estimate. See [integrated pipeline](integrated-pipeline.md). None specifies the C++ latent, rotor health or real drone data. A matching dimension alone does not establish semantic compatibility.
+Schema `4` is reserved for the experimental spectral aggregator's synchronous raw world-frame residual samples (m/s²), **not** calibrated wind or a rotor-health vector. These residuals can still contain faults and sensor error. Schema `1` is reserved for the synthetic vector experiment in `sim/run_benchmark.py`. Schema `2` is the original three-value world-frame wind experiment. The current integrated pipeline uses schema `3`: three world-frame wind-acceleration values in m/s² followed by three binary validity masks. A masked coordinate has a zero placeholder and must not be interpreted as a wind estimate. See [integrated pipeline](integrated-pipeline.md). None specifies the C++ latent, rotor health or real drone data. A matching dimension alone does not establish semantic compatibility.
 
 ## Receiver semantics and limitations
 

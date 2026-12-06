@@ -22,6 +22,22 @@ HM_API int hm_update(hm_model* model, const float* gyro, size_t gyro_count,
                      const float* accel, size_t accel_count, const float* motor, size_t motor_count,
                      float dt_s, float* residual, size_t residual_count);
 HM_API int hm_get_state(const hm_model* model, float* latent, size_t latent_count, float* confidence);
+/* Bounded double-precision spectral estimator; independent of legacy ABI v1. */
+#define HM_SPECTRAL_MAX_N 32
+typedef struct hm_spectral hm_spectral;
+typedef struct hm_spectral_result {
+    double wind[3], largest[3], critical[3], ipr[3], effective[3];
+    double local_fault[HM_SPECTRAL_MAX_N], anomaly[HM_SPECTRAL_MAX_N], quarantined[HM_SPECTRAL_MAX_N];
+    size_t samples;
+} hm_spectral_result;
+HM_API hm_spectral* hm_spectral_create(size_t nodes, size_t window, const double* sigma,
+                                        size_t sigma_count, double c_tw, double alpha,
+                                        double local_max, double kappa);
+HM_API void hm_spectral_destroy(hm_spectral* filter);
+HM_API int hm_spectral_reset(hm_spectral* filter);
+/* node-major xyz values, no missing samples. 0 warming, 1 ready, -1 invalid. */
+HM_API int hm_spectral_update(hm_spectral* filter, const double* values, size_t count,
+                              hm_spectral_result* output);
 #ifdef __cplusplus
 }
 #endif

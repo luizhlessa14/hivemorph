@@ -58,6 +58,10 @@ Stage 2's no-regression/no-negative-transfer acceptance is still **unmet**. Hori
 - Evaluate existing flight-controller baselines and optional compensators separately. Specify bounds, rate limits, supervision, disable conditions and fallback before connecting adaptive output to any controller.
 - **Exit:** numerical convergence and physics tests pass; scenario matrix, metrics and predefined thresholds are reviewed; failure and negative-transfer cases are reported alongside successes. No reliance on a simulator alone for flight readiness.
 
+## Experimental spectral filter
+
+A bounded C++ spectral aggregator and authenticated raw-residual input are available as an optional simulator mode. The 12-second benchmark found false quarantines of honest damaged drones and failure against collusion, and high packet loss prevents warmup. These results do not satisfy security, fault-identification or no-negative-transfer guarantees. See [spectral filter](spectral-filter.md).
+
 ## Phase 4 — Swarm protocol and distributed learning
 
 **Status: experimental binary codec, optional HMAC envelope and in-memory mesh; an integrated 3D benchmark exchanges typed environmental-only states across heterogeneous agents with variable delay, loss and reordering.** See [integrated pipeline](integrated-pipeline.md). Selective fusion is a heuristic that can worsen results; see [protocol](protocol.md), [security](security.md) and [hive evaluation](hive-evaluation.md).

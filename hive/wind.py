@@ -6,7 +6,7 @@ from collections.abc import Mapping
 
 from hive.auth import AuthenticatedPeerInbox, encode_authenticated, verify_authenticated
 from hive.consensus import HiveNode, dequantize_latent, quantize_latent
-from hive.protocol import ENVIRONMENT_WIND_SCHEMA, ROBUST_WIND_SCHEMA, Message, ProtocolError
+from hive.protocol import ENVIRONMENT_WIND_SCHEMA, ROBUST_WIND_SCHEMA, SPECTRAL_RESIDUAL_SCHEMA, Message, ProtocolError
 
 WIND_LIMIT = 5.0  # m/s², numerical protocol bound, not a flight-safety limit.
 
@@ -126,3 +126,86 @@ class RobustWindInbox:
             self.node.latent[axis] += delta
             if abs(delta) > 1e-12:
                 self.fusion_count[axis] += 1
+
+
+def encode_spectral_residual(sender, sequence, residual, confidence, *, key):
+    """Raw modeled force residuals, which may include faults and sensor errors."""
+    _check_wind(residual)
+    packet = quantize_latent(sender, list(residual), confidence)
+    return encode_authenticated(Message(SPECTRAL_RESIDUAL_SCHEMA, sequence, packet), key=key)
+
+
+class SpectralWindInbox:
+    """Strictly matched authenticated peer samples; no imputation of missing data.
+
+    This experimental synchronized-tick adapter is not a real transport. Each
+    complete column contains one observation for every configured peer and self.
+    Missing, stale and masked samples are never substituted with zeros.
+    """
+    def __init__(self, node: HiveNode, *, peer_keys: Mapping[str, bytes], own_key: bytes,
+                 sigma, library=None, window=16, ttl_steps=60):
+        from core.binding import SpectralFilter
+        self.node = node
+        self.keys = dict(peer_keys)
+        self.own_key = own_key
+        self.names = tuple(sorted([node.agent_id, *self.keys]))
+        self.index = self.names.index(node.agent_id)
+        self.filter = SpectralFilter(len(self.names), window, sigma, library=library)
+        self._auth = AuthenticatedPeerInbox(HiveNode(node.agent_id, [0.]*3), peer_keys=self.keys,
+                                            schema=SPECTRAL_RESIDUAL_SCHEMA)
+        self.pending = {}
+        self.last_processed = -1
+        self.ttl = ttl_steps
+        self.updates = 0
+        self.ready = 0
+        self.last_result = None
+        self.ever_quarantined = [False] * len(self.names)
+        self.fusion_count = [0, 0, 0]
+
+    def close(self):
+        self.filter.close()
+
+    def add_local(self, frame, now):
+        message, _ = verify_authenticated(frame, keys={self.node.agent_id: self.own_key})
+        if message.schema != SPECTRAL_RESIDUAL_SCHEMA or message.sequence != now:
+            raise ProtocolError('invalid local spectral frame')
+        values = dequantize_latent(message.packet)
+        _check_wind(values)
+        self.pending.setdefault(message.sequence, {})[self.node.agent_id] = values
+
+    def receive(self, frame, *, now):
+        message, _ = verify_authenticated(frame, keys=self.keys)
+        if message.schema != SPECTRAL_RESIDUAL_SCHEMA or message.sequence > now:
+            raise ProtocolError('invalid spectral schema or timestamp')
+        values = dequantize_latent(message.packet)
+        _check_wind(values)
+        if not self._auth.receive(frame, max_blend=0.):
+            return False
+        if message.sequence <= self.last_processed or now-message.sequence > self.ttl:
+            return False
+        self.pending.setdefault(message.sequence, {})[message.packet.sender_id] = values
+        return True
+
+    def fuse(self, now, *, axis_valid=(True, True, True)):
+        self.pending = {seq: values for seq, values in self.pending.items()
+                        if self.last_processed < seq and now-seq <= self.ttl}
+        for seq in sorted(self.pending):
+            column = self.pending[seq]
+            if any(name not in column for name in self.names):
+                continue
+            out = self.filter.update([column[name] for name in self.names])
+            self.last_processed = seq
+            self.last_result = out
+            self.updates += 1
+            if out.status != 1:
+                continue
+            self.ready += 1
+            self.ever_quarantined = [old or bool(new) for old, new in zip(self.ever_quarantined, out.quarantined)]
+            for a in range(3):
+                if not axis_valid[a] or (a == 2 and out.local_fault[self.index] >= .5):
+                    continue
+                delta = .10*(out.wind[a]-self.node.latent[a])
+                self.node.latent[a] += delta
+                if abs(delta) > 1e-12:
+                    self.fusion_count[a] += 1
+        self.pending = {seq: v for seq, v in self.pending.items() if seq > self.last_processed}

@@ -21,6 +21,8 @@ SYNTHETIC_VECTOR_SCHEMA = 1
 ENVIRONMENT_WIND_SCHEMA = 2
 # Schema 3: x/y/z acceleration and x/y/z boolean validity masks.
 ROBUST_WIND_SCHEMA = 3
+# Schema 4: raw model residual samples (world acceleration, m/s²), not wind estimates.
+SPECTRAL_RESIDUAL_SCHEMA = 4
 MAX_SENDER_BYTES = 32
 MAX_DIMENSIONS = 64
 MAX_PEERS = 256

@@ -16,10 +16,18 @@ def run(output: Path, *, library=None, seeds=2, agents=4, steps=300):
         raise ValueError("at least two and at most 20 seeds are required for a session split")
     output.mkdir(parents=True, exist_ok=True)
     seed_list = list(range(seeds))
-    simulation = evaluate(seeds=seed_list, library=library, agents=agents, steps=steps)
-    healthy = evaluate(seeds=seed_list, library=library, agents=agents, steps=steps, scenario="healthy")
+    simulation = evaluate(seeds=seed_list, library=library, agents=agents, steps=steps, include_spectral=True)
+    healthy = evaluate(seeds=seed_list, library=library, agents=agents, steps=steps, scenario="healthy", include_spectral=True)
     degraded = evaluate(seeds=seed_list, library=library, agents=agents, steps=steps,
-                        scenario="heterogeneous", loss=.7, max_delay=40)
+                        scenario="heterogeneous", loss=.7, max_delay=40, include_spectral=True)
+    attacks = {}
+    if agents > 1:
+        for kind, count in (("extreme", 1), ("inverted", 1),
+                            ("oscillatory", min(2, agents-1)), ("oscillatory", agents-1)):
+            label = f"attack_{kind}_{count}"
+            if label not in attacks:
+                attacks[label] = evaluate(seeds=seed_list, library=library, agents=agents, steps=steps,
+                                          include_spectral=True, attack_count=count, attack_type=kind)
     traces = generate(output / "synthetic_imu.csv", seeds=seed_list, library=library, agents=agents, steps=steps)
     sessions, quality = convert(output / "synthetic_imu.csv")
     write_converted(output / "world_telemetry.csv", sessions)
@@ -38,7 +46,7 @@ def run(output: Path, *, library=None, seeds=2, agents=4, steps=300):
             raise RuntimeError("offline native replay diverges from logged simulation")
     report = {"warning": "Synthetic research demo only. No hardware or flight control.",
               "simulation": simulation, "scenarios": {"healthy": healthy,
-                  "heterogeneous": simulation, "degraded_network": degraded}, "telemetry": {"quality": quality, "train_sessions": train_ids,
+                  "heterogeneous": simulation, "degraded_network": degraded, **attacks}, "telemetry": {"quality": quality, "train_sessions": train_ids,
                   "holdout_sessions": holdout_ids, "core_replay": replay,
                   "note": "Each session is independently replayed with a fresh core; no model is trained across sessions."}}
     (output / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
@@ -47,18 +55,25 @@ def run(output: Path, *, library=None, seeds=2, agents=4, steps=300):
              "| Scenario | Mode | Trajectory RMSE (m) | Altitude RMSE (m) | Tilt RMSE (°) | Failure rate | Recovery (recovered/total) |",
              "|---|---|---:|---:|---:|---:|---:|"]
     for scenario, result in report["scenarios"].items():
-        for mode in ("baseline", "solo", "hive"):
+        for mode in ("baseline", "solo", "hive", "spectral"):
             row = result["summary"][mode]
             recovery = row["recovery_mean_s_recovered_only"]
             recovered = "—" if recovery is None else f"{recovery:.3f} s"
             lines.append(f"| {scenario} | {mode} | {row['trajectory_rmse_m']:.6f} | {row['altitude_rmse_m']:.6f} | "
                          f"{row['tilt_rmse_deg']:.6f} | {row['failure_rate']:.1%} | "
                          f"{recovered} ({row['recovered_agents']}/{row['total_agents']}) |")
+    lines.extend(["", "## Spectral participation", "",
+                  "| Scenario | Complete columns | Ready updates |",
+                  "|---|---:|---:|"])
+    for scenario, result in report["scenarios"].items():
+        lines.append(f"| {scenario} | {sum(r['spectral']['spectral_windows'] for r in result['runs'])} | "
+                     f"{sum(r['spectral']['spectral_ready'] for r in result['runs'])} |")
     lines.extend(["", f"Telemetry: {quality['rows_read']} rows; {len(sessions)} independent sessions; "
                   f"{sum(item['invalid'] for item in replay.values())} invalid native updates.",
                   f"Train sessions: {', '.join(train_ids)}; holdout: {', '.join(holdout_ids)}.",
                   "No cross-session model training or holdout performance claim is made.", "",
-                  "Paired per-agent regressions, packet counts and axis fusion counts are in report.json.",
+                  "Attack rows score honest drones only; f denotes the configured sender count, not a proven breakdown point.",
+                  "Paired regressions, packet counts, complete spectral columns and quarantine flags are in report.json.",
                   "Recovery and failure use illustrative envelopes; see docs/integrated-pipeline.md. "
                   "No guarantee of safety or absence of negative transfer; native state is diagnostic."])
     (output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

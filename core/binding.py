@@ -99,3 +99,87 @@ class CoreModel:
 
     def __del__(self):
         self.close()
+
+
+class _SpectralOutput(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_double * 3) for name in ('wind', 'largest', 'critical', 'ipr', 'effective')] + [
+        ('local_fault', ctypes.c_double * 32), ('anomaly', ctypes.c_double * 32),
+        ('quarantined', ctypes.c_double * 32), ('samples', ctypes.c_size_t)]
+
+
+@dataclass(frozen=True)
+class SpectralUpdate:
+    status: int
+    samples: int
+    wind: tuple
+    largest: tuple
+    critical: tuple
+    ipr: tuple
+    effective: tuple
+    local_fault: tuple
+    anomaly: tuple
+    quarantined: tuple
+
+
+class SpectralFilter:
+    """Owns a native bounded-window spectral filter; no ground-truth inputs."""
+    def __init__(self, nodes, window, sigma, *, library=None, c_tw=2.0, alpha=0.5, local_max=2., kappa=3.):
+        if type(nodes) is not int or type(window) is not int or len(sigma) != 3:
+            raise ValueError('nodes/window must be integers and sigma must have three values')
+        path = Path(library) if library is not None else default_library_path()
+        try:
+            self._lib = ctypes.CDLL(str(path.resolve()))
+        except OSError as exc:
+            raise RuntimeError(f'cannot load core library at {path}; build it with CMake') from exc
+        dp = ctypes.POINTER(ctypes.c_double)
+        self._lib.hm_spectral_create.argtypes = [ctypes.c_size_t, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                                  ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+        self._lib.hm_spectral_create.restype = ctypes.c_void_p
+        self._lib.hm_spectral_destroy.argtypes = [ctypes.c_void_p]
+        self._lib.hm_spectral_destroy.restype = None
+        self._lib.hm_spectral_reset.argtypes = [ctypes.c_void_p]
+        self._lib.hm_spectral_reset.restype = ctypes.c_int
+        self._lib.hm_spectral_update.argtypes = [ctypes.c_void_p, dp, ctypes.c_size_t, ctypes.POINTER(_SpectralOutput)]
+        self._lib.hm_spectral_update.restype = ctypes.c_int
+        self._handle = self._lib.hm_spectral_create(nodes, window, (ctypes.c_double*3)(*sigma), 3,
+                                                    c_tw, alpha, local_max, kappa)
+        if not self._handle:
+            raise ValueError('invalid spectral filter configuration')
+        self.nodes = nodes
+
+    def update(self, residuals):
+        if not self._handle:
+            raise RuntimeError('spectral filter is closed')
+        if len(residuals) != self.nodes or any(len(row) != 3 for row in residuals):
+            raise ValueError('expected N vectors of 3 residuals')
+        values = (ctypes.c_double * (3*self.nodes))(*(v for row in residuals for v in row))
+        out = _SpectralOutput()
+        status = self._lib.hm_spectral_update(self._handle, values, len(values), ctypes.byref(out))
+        if status < 0:
+            raise ValueError('invalid spectral sample or eigensolver failed')
+        return SpectralUpdate(status, out.samples, *(tuple(getattr(out, name)) for name in
+                              ('wind','largest','critical','ipr','effective')),
+                              tuple(out.local_fault[:self.nodes]), tuple(out.anomaly[:self.nodes]),
+                              tuple(out.quarantined[:self.nodes]))
+
+    def reset(self):
+        if not self._handle:
+            raise RuntimeError('spectral filter is closed')
+        self._lib.hm_spectral_reset(self._handle)
+
+    def close(self):
+        handle = getattr(self, '_handle', None)
+        if handle:
+            self._lib.hm_spectral_destroy(handle)
+            self._handle = None
+
+    def __enter__(self):
+        if not self._handle:
+            raise RuntimeError('spectral filter is closed')
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def __del__(self):
+        self.close()
