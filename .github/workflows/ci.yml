@@ -34,6 +34,11 @@ jobs:
       - name: Run integrated paired swarm benchmark
         run: python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2
 
+      - name: Compare integrated healthy and rotor-fault flights
+        run: |
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --agents 1 --scenario healthy
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --agents 1 --scenario rotor --fault-rotor 0 --fault-efficiency 0.6
+
       - name: Run fault-injection benchmark
         run: python sim/run_benchmark.py --scenario rotor_degradation --agents 5 --topology ring --packet-loss 0.3 --delay-steps 2 --authenticated
 

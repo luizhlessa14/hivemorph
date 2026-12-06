@@ -77,9 +77,11 @@ The simulation compares baseline and experimental adaptive attitude/altitude con
 
 ```sh
 python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5
+python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --agents 1 --scenario healthy
+python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --agents 1 --scenario rotor --fault-rotor 0
 ```
 
-The Linux example compares solo and hive modes using heterogeneous physical agents, a shared wind and simulated loss, variable delay and reordering. Only a typed world-frame wind vector is sent; rotor health and the C++ legacy latent remain local. The C++ core supplies diagnostics and a valid-sample broadcast gate, not flight control. HMAC keys are public simulation-only keys. See [the integrated pipeline](docs/integrated-pipeline.md) for semantics and limitations.
+The Linux examples compare baseline, solo-adaptive and hive modes, including single-agent healthy and rotor-fault scenarios. The heterogeneous default uses a shared wind and simulated loss, variable delay and reordering. Only a typed world-frame wind vector is sent; rotor health and the C++ legacy latent remain local. The C++ core supplies diagnostics and a valid-sample broadcast gate, not flight control. HMAC keys are public simulation-only keys. See [the integrated pipeline](docs/integrated-pipeline.md) for semantics and limitations.
 
 ## Offline telemetry
 

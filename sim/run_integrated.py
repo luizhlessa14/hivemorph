@@ -22,6 +22,14 @@ from sim.quad3d_control import ResidualEstimator3D, baseline_control
 class PipelineMetrics:
     wind_rmse_m_s2: float
     altitude_rmse_m: float
+    tilt_rmse_deg: float
+    max_tilt_deg: float
+    saturation_fraction: float
+    unsafe_agents: int
+    per_agent_altitude_rmse_m: tuple
+    per_agent_tilt_rmse_deg: tuple
+    per_agent_saturation_fraction: tuple
+    per_agent_unsafe: tuple
     health_rmse: float
     max_horizontal_drift_m: float
     core_updates: int
@@ -33,23 +41,46 @@ class PipelineMetrics:
     messages_stale: int
     messages_in_flight: int
     final_local_health: tuple
+    final_true_health: tuple
     final_core_latents: tuple
     final_shared_winds: tuple
 
 
 def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, agents: int = 4,
              steps: int = 300, dt: float = 0.02, loss: float = 0.2,
-             max_delay: int = 12, send_interval: int = 5) -> PipelineMetrics:
+             max_delay: int = 12, send_interval: int = 5, scenario: str = "heterogeneous",
+             adaptive: bool = True, fault_agent: int = 0, fault_rotor: int = 0,
+             fault_efficiency: float = 0.6, wind_force=(0.4, -0.2, -0.6),
+             gyro_noise: float = 0.0005, accel_noise: float = 0.02,
+             gyro_bias=(0.001, -0.001, 0.0005), accel_bias=(0.02, -0.01, 0.03)) -> PipelineMetrics:
     """Run simultaneous heterogeneous agents with a shared environmental wind.
 
     The legacy C++ estimator is driven by each local IMU/command as diagnostics;
     its latent and each rotor-health estimate stay local and are never serialized.
     The simulated network uses public deterministic demonstration keys.
+    Baseline disables adaptive correction, but still feeds the native core.
     """
-    if type(seed) is not int or type(use_hive) is not bool:
-        raise ValueError("seed must be an integer and use_hive must be boolean")
-    if type(agents) is not int or not 2 <= agents <= 8:
-        raise ValueError("agents must be an integer between 2 and 8")
+    if type(seed) is not int or type(use_hive) is not bool or type(adaptive) is not bool:
+        raise ValueError("seed must be an integer and use_hive/adaptive must be boolean")
+    if use_hive and not adaptive:
+        raise ValueError("hive sharing requires adaptive mode")
+    if scenario not in ("healthy", "rotor", "wind", "rotor_wind", "heterogeneous"):
+        raise ValueError("unknown integrated scenario")
+    if type(agents) is not int or not 1 <= agents <= 8:
+        raise ValueError("agents must be an integer between 1 and 8")
+    if type(fault_agent) is not int or not 0 <= fault_agent < agents:
+        raise ValueError("fault_agent must identify an existing agent")
+    if type(fault_rotor) is not int or not 0 <= fault_rotor < 4:
+        raise ValueError("fault_rotor must be between 0 and 3")
+    if not math.isfinite(fault_efficiency) or not 0 <= fault_efficiency <= 1:
+        raise ValueError("fault_efficiency must be in [0, 1]")
+    if len(wind_force) != 3 or any(not math.isfinite(v) or abs(v) > 100 for v in wind_force):
+        raise ValueError("wind_force must be three finite values within ±100 N")
+    if (not math.isfinite(gyro_noise) or not 0 <= gyro_noise <= 1 or
+            not math.isfinite(accel_noise) or not 0 <= accel_noise <= 10 or
+            len(gyro_bias) != 3 or len(accel_bias) != 3 or
+            any(not math.isfinite(v) or abs(v) > 10 for v in (*gyro_bias, *accel_bias))):
+        raise ValueError("invalid IMU noise or bias")
     if type(steps) is not int or not 110 <= steps <= 2000:
         raise ValueError("steps must be an integer between 110 and 2000")
     if not math.isfinite(dt) or not 0.001 <= dt <= 0.05:
@@ -72,13 +103,19 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     wind_nodes = [HiveNode(name, [0.,0.,0.], learning_rate=0.12) for name in ids]
     inboxes = [WindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id})
                for node in wind_nodes] if use_hive else []
-    gyro = [(0.001,-0.001,0.0005) for _ in ids]
+    gyro = [tuple(gyro_bias) for _ in ids]
     core_ready = [False] * agents
     pending: dict[int, list[tuple[int, bytes]]] = {}
-    wind_truth = (0.4,-0.2,-0.6)  # N, same spatially uniform force for all agents.
+    wind_truth = tuple(wind_force) if scenario in ("wind", "rotor_wind", "heterogeneous") else (0., 0., 0.)
     sent = lost = delivered = accepted = stale = core_updates = core_invalid = 0
-    squared_wind = squared_alt = squared_health = 0.0
-    count = 0
+    squared_wind = squared_alt = squared_health = squared_tilt = 0.0
+    saturated_count = count = 0
+    max_tilt = 0.0
+    unsafe = [False] * agents
+    per_alt = [0.0] * agents
+    per_tilt = [0.0] * agents
+    per_saturated = [0] * agents
+    final_true_health = [(1.,) * 4 for _ in ids]
 
     with ExitStack() as stack:
         cores = [stack.enter_context(CoreModel(library)) for _ in ids]
@@ -86,30 +123,47 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
             event = tick >= 100
             true_wind = wind_truth if event else (0.,0.,0.)
             for i in range(agents):
-                # Heterogeneous and strictly local: one healthy, the rest have different damaged rotors.
-                local_efficiency = 1.0 if i % 4 == 0 else (0.75, 0.85, 0.60)[(i-1) % 3]
-                true_health = tuple(local_efficiency if event and r == i % 4 else 1.0 for r in range(4))
-                predicted_health = estimators[i].efficiency()
-                wind_est = tuple(wind_nodes[i].latent)
-                command, _ = baseline_control(p, states[i], gyro[i], predicted_health, wind_est)
+                # Heterogeneous case retains the original population; rotor scenarios
+                # inject a single configurable fault into one agent and rotor.
+                if scenario == "heterogeneous":
+                    local_efficiency = 1.0 if i % 4 == 0 else (0.75, 0.85, 0.60)[(i-1) % 3]
+                    local_rotor = i % 4
+                elif scenario in ("rotor", "rotor_wind") and i == fault_agent:
+                    local_efficiency, local_rotor = fault_efficiency, fault_rotor
+                else:
+                    local_efficiency, local_rotor = 1.0, 0
+                true_health = tuple(local_efficiency if event and r == local_rotor else 1.0 for r in range(4))
+                final_true_health[i] = true_health
+                predicted_health = estimators[i].efficiency() if adaptive else (1.,) * 4
+                wind_est = tuple(wind_nodes[i].latent) if adaptive else (0.,) * 3
+                command, saturated = baseline_control(p, states[i], gyro[i], predicted_health, wind_est)
                 before = states[i]
                 result = step(p, before, command, true_health, true_wind, dt)
                 states[i] = result.state
                 rng = sensors[i]
-                gyro[i] = tuple(states[i].omega_rad_s[j] + (0.001,-0.001,0.0005)[j] + rng.gauss(0,0.0005) for j in range(3))
-                accel = tuple(result.specific_force_body[j] + (0.02,-0.01,0.03)[j] + rng.gauss(0,0.02) for j in range(3))
+                gyro[i] = tuple(states[i].omega_rad_s[j] + gyro_bias[j] + rng.gauss(0, gyro_noise) for j in range(3))
+                accel = tuple(result.specific_force_body[j] + accel_bias[j] + rng.gauss(0, accel_noise) for j in range(3))
                 measured_world_specific = rotate(before.quaternion, accel)
                 linear_accel = (measured_world_specific[0], measured_world_specific[1], measured_world_specific[2]-p.gravity_m_s2)
                 core_result = cores[i].update(gyro[i], linear_accel, command, dt)
                 core_invalid += core_result.status == -1
                 core_updates += core_result.status == 1
                 core_ready[i] = core_result.status == 1
-                estimators[i].update(before, states[i].motor_speed, gyro[i], accel, dt)
-                # Only local neural estimates of environmental acceleration enter this node.
-                wind_nodes[i].adapt_local(list(estimators[i].wind_accel(states[i].motor_speed, states[i].velocity_m_s)))
+                if adaptive:
+                    estimators[i].update(before, states[i].motor_speed, gyro[i], accel, dt)
+                    # Only local neural environmental estimates enter the wind node.
+                    wind_nodes[i].adapt_local(list(estimators[i].wind_accel(states[i].motor_speed, states[i].velocity_m_s)))
+                tilt = math.degrees(math.acos(max(-1., min(1., rotate(states[i].quaternion, (0., 0., 1.))[2]))))
+                max_tilt = max(max_tilt, tilt)
+                unsafe[i] |= tilt > 45 or not 0 < states[i].position_m[2] < 5 or math.hypot(*states[i].position_m[:2]) > 5
                 if event:
                     count += 1
                     squared_alt += (states[i].position_m[2]-1.0)**2
+                    squared_tilt += tilt**2
+                    saturated_count += saturated
+                    per_alt[i] += (states[i].position_m[2]-1.0)**2
+                    per_tilt[i] += tilt**2
+                    per_saturated[i] += saturated
                     squared_wind += sum((wind_est[j]-true_wind[j]/p.mass_kg)**2 for j in range(3))/3
                     squared_health += sum((predicted_health[j]-true_health[j])**2 for j in range(4))/4
             if use_hive and tick % send_interval == 0:
@@ -135,37 +189,60 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                     stale += 1
         final_core = tuple(core.state()[0] for core in cores)
     return PipelineMetrics(math.sqrt(squared_wind/count), math.sqrt(squared_alt/count),
+                           math.sqrt(squared_tilt/count), max_tilt, saturated_count/count, sum(unsafe),
+                           tuple(math.sqrt(v/(steps-100)) for v in per_alt),
+                           tuple(math.sqrt(v/(steps-100)) for v in per_tilt),
+                           tuple(v/(steps-100) for v in per_saturated), tuple(unsafe),
                            math.sqrt(squared_health/count),
                            max(math.hypot(*state.position_m[:2]) for state in states),
                            core_updates, core_invalid, sent, lost, delivered, accepted, stale,
                            sum(len(x) for x in pending.values()),
-                           tuple(est.efficiency() for est in estimators), final_core,
+                           tuple(est.efficiency() for est in estimators), tuple(final_true_health), final_core,
                            tuple(tuple(node.latent) for node in wind_nodes))
 
 
 def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, steps=300,
-             dt=0.02, loss=0.2, max_delay=12, send_interval=5) -> dict:
+             dt=0.02, loss=0.2, max_delay=12, send_interval=5, scenario="heterogeneous",
+             fault_agent=0, fault_rotor=0, fault_efficiency=0.6, wind_force=(0.4,-0.2,-0.6),
+             gyro_noise=0.0005, accel_noise=0.02, gyro_bias=(0.001,-0.001,0.0005),
+             accel_bias=(0.02,-0.01,0.03)) -> dict:
     if not seeds or len(seeds) > 20 or len(set(seeds)) != len(seeds) or any(type(s) is not int for s in seeds):
         raise ValueError("seeds must contain 1–20 unique integers")
-    if len(seeds)*agents*agents*steps > 1_000_000:
+    if len(seeds)*agents*agents*steps*3 > 3_000_000:
         raise ValueError("evaluation budget exceeded")
     runs = []
     for seed in seeds:
         options = dict(seed=seed, library=library, agents=agents, steps=steps, dt=dt, loss=loss,
-                       max_delay=max_delay, send_interval=send_interval)
-        runs.append({"seed": seed, "solo": asdict(simulate(**options, use_hive=False)),
+                       max_delay=max_delay, send_interval=send_interval, scenario=scenario,
+                       fault_agent=fault_agent, fault_rotor=fault_rotor, fault_efficiency=fault_efficiency,
+                       wind_force=wind_force, gyro_noise=gyro_noise, accel_noise=accel_noise,
+                       gyro_bias=gyro_bias, accel_bias=accel_bias)
+        runs.append({"seed": seed, "baseline": asdict(simulate(**options, use_hive=False, adaptive=False)),
+                     "solo": asdict(simulate(**options, use_hive=False)),
                      "hive": asdict(simulate(**options, use_hive=True))})
     summary = {}
-    for mode in ("solo", "hive"):
+    for mode in ("baseline", "solo", "hive"):
         summary[mode] = {name: statistics.mean(run[mode][name] for run in runs)
-                         for name in ("wind_rmse_m_s2", "altitude_rmse_m", "health_rmse", "max_horizontal_drift_m")}
+                         for name in ("wind_rmse_m_s2", "altitude_rmse_m", "tilt_rmse_deg", "max_tilt_deg",
+                                      "saturation_fraction", "unsafe_agents", "health_rmse", "max_horizontal_drift_m")}
+    if scenario in ("rotor", "rotor_wind"):
+        for mode in ("baseline", "solo", "hive"):
+            summary[mode]["fault_agent_altitude_rmse_m"] = statistics.mean(
+                run[mode]["per_agent_altitude_rmse_m"][fault_agent] for run in runs)
+            summary[mode]["fault_agent_tilt_rmse_deg"] = statistics.mean(
+                run[mode]["per_agent_tilt_rmse_deg"][fault_agent] for run in runs)
     for metric in ("wind_rmse_m_s2", "altitude_rmse_m", "health_rmse", "max_horizontal_drift_m"):
         summary["hive"][f"runs_with_lower_{metric}"] = sum(
             run["hive"][metric] < run["solo"][metric] for run in runs)
+    applied_wind = wind_force if scenario in ("wind", "rotor_wind", "heterogeneous") else (0., 0., 0.)
     return {"warning": "Simulation only; public test keys, no real transport or flight validation.",
-            "settings": {"seeds": seeds, "agents": agents, "steps": steps, "dt": dt, "loss": loss,
+            "vehicle": asdict(QuadParams()), "settings": {"seeds": seeds, "agents": agents, "steps": steps, "dt": dt, "loss": loss,
                          "max_delay_steps": max_delay, "send_interval_steps": send_interval,
-                         "wind_force_n_after_step_100": [0.4,-0.2,-0.6]},
+                         "scenario": scenario, "event_step": 100, "fault_agent": fault_agent,
+                         "fault_rotor": fault_rotor, "fault_efficiency": fault_efficiency,
+                         "configured_wind_force_n": wind_force, "applied_event_wind_force_n": applied_wind,
+                         "gyro_noise_std": gyro_noise,
+                         "accel_noise_std": accel_noise, "gyro_bias": gyro_bias, "accel_bias": accel_bias},
             "summary": summary, "runs": runs}
 
 
@@ -180,13 +257,26 @@ def main() -> None:
     parser.add_argument("--loss", type=float, default=0.2)
     parser.add_argument("--max-delay", type=int, default=12)
     parser.add_argument("--send-interval", type=int, default=5)
+    parser.add_argument("--scenario", choices=("healthy", "rotor", "wind", "rotor_wind", "heterogeneous"), default="heterogeneous")
+    parser.add_argument("--fault-agent", type=int, default=0)
+    parser.add_argument("--fault-rotor", type=int, default=0)
+    parser.add_argument("--fault-efficiency", type=float, default=0.6)
+    parser.add_argument("--wind", type=float, nargs=3, default=(0.4, -0.2, -0.6), metavar=("X", "Y", "Z"))
+    parser.add_argument("--gyro-noise", type=float, default=0.0005)
+    parser.add_argument("--accel-noise", type=float, default=0.02)
+    parser.add_argument("--gyro-bias", type=float, nargs=3, default=(0.001, -0.001, 0.0005), metavar=("X", "Y", "Z"))
+    parser.add_argument("--accel-bias", type=float, nargs=3, default=(0.02, -0.01, 0.03), metavar=("X", "Y", "Z"))
     args = parser.parse_args()
     if not 1 <= args.seeds <= 20:
         parser.error("--seeds must be between 1 and 20")
     try:
         result = evaluate(seeds=list(range(args.seed_start,args.seed_start+args.seeds)), library=args.library,
                           agents=args.agents, steps=args.steps, dt=args.dt, loss=args.loss,
-                          max_delay=args.max_delay, send_interval=args.send_interval)
+                          max_delay=args.max_delay, send_interval=args.send_interval, scenario=args.scenario,
+                          fault_agent=args.fault_agent, fault_rotor=args.fault_rotor,
+                          fault_efficiency=args.fault_efficiency, wind_force=args.wind,
+                          gyro_noise=args.gyro_noise, accel_noise=args.accel_noise,
+                          gyro_bias=args.gyro_bias, accel_bias=args.accel_bias)
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, allow_nan=False))

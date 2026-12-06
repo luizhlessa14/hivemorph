@@ -136,3 +136,81 @@ def test_core_time_step_boundaries_and_local_extremes(core_library):
         latent, confidence = model.state()
         assert all(math.isfinite(x) and abs(x) <= (2 if i < 4 else .5) for i,x in enumerate(latent))
         assert math.isfinite(confidence)
+
+
+@pytest.mark.parametrize("rotor", range(4))
+def test_integrated_baseline_healthy_vs_single_rotor_fault(core_library, rotor):
+    options = dict(seed=11, library=core_library, agents=1, steps=180, use_hive=False,
+                   adaptive=False, gyro_noise=0.0, accel_noise=0.0,
+                   gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.), fault_rotor=rotor)
+    healthy = simulate(**options, scenario="healthy")
+    fault = simulate(**options, scenario="rotor", fault_efficiency=0.6)
+    assert healthy.altitude_rmse_m == pytest.approx(0, abs=1e-9)
+    assert healthy.tilt_rmse_deg == pytest.approx(0, abs=1e-6)
+    assert healthy.unsafe_agents == 0
+    assert healthy.final_true_health == ((1., 1., 1., 1.),)
+    assert fault.final_true_health[0][rotor] == 0.6
+    assert all(v == 1 for i, v in enumerate(fault.final_true_health[0]) if i != rotor)
+    assert fault.tilt_rmse_deg > 1.0
+    assert fault.altitude_rmse_m > 0
+    assert fault.core_updates == healthy.core_updates == 179
+    assert fault.core_invalid == healthy.core_invalid == 0
+    assert fault.final_core_latents != healthy.final_core_latents
+    assert fault.per_agent_altitude_rmse_m[0] == pytest.approx(fault.altitude_rmse_m)
+
+
+def test_scenarios_and_injection_parameters_are_reproducible(core_library):
+    options = dict(seed=17, library=core_library, agents=2, steps=120, use_hive=False,
+                   scenario="rotor_wind", fault_agent=1, fault_rotor=2, fault_efficiency=0.4,
+                   wind_force=(0.2, -0.3, -0.5), gyro_noise=0.002, accel_noise=0.03)
+    result = simulate(**options)
+    assert result == simulate(**options)
+    assert result.final_true_health == ((1., 1., 1., 1.), (1., 1., .4, 1.))
+    bad = [dict(scenario="bad"), dict(fault_agent=2), dict(fault_rotor=4),
+           dict(fault_efficiency=float("nan")), dict(wind_force=(0., 0.)),
+           dict(gyro_noise=-1), dict(accel_bias=(0., 0., float("nan"))),
+           dict(use_hive=True, adaptive=False)]
+    for change in bad:
+        with pytest.raises(ValueError):
+            simulate(**(options | change))
+
+
+def test_paired_summary_exposes_baseline_and_fault_agent(core_library):
+    report = evaluate(seeds=[0, 1], library=core_library, agents=1, steps=120,
+                      scenario="rotor", fault_rotor=3)
+    assert set(report["summary"]) == {"baseline", "solo", "hive"}
+    for mode in ("baseline", "solo", "hive"):
+        assert report["summary"][mode]["fault_agent_altitude_rmse_m"] >= 0
+        assert report["summary"][mode]["fault_agent_tilt_rmse_deg"] > 0
+        for run in report["runs"]:
+            assert run[mode]["core_updates"] == 119
+    assert report["settings"]["fault_rotor"] == 3
+
+
+def test_stage_one_cli_records_true_scenario_and_vehicle(core_library):
+    result = subprocess.run([sys.executable, '-m', 'sim.run_integrated', '--library', str(core_library),
+                             '--seeds', '1', '--agents', '1', '--steps', '120', '--scenario', 'rotor',
+                             '--fault-rotor', '2', '--fault-efficiency', '0.6'],
+                            capture_output=True, text=True, check=True)
+    data = json.loads(result.stdout)
+    assert data['vehicle']['mass_kg'] > 0
+    assert len(data['vehicle']['inertia_kg_m2']) == 3
+    assert len(data['vehicle']['rotor_positions_m']) == 4
+    assert data['settings']['scenario'] == 'rotor'
+    assert data['settings']['applied_event_wind_force_n'] == [0., 0., 0.]
+    assert data['runs'][0]['baseline']['final_true_health'] == [[1., 1., 0.6, 1.]]
+    assert data['runs'][0]['baseline']['core_updates'] == 119
+    assert data['runs'][0]['baseline']['messages_sent'] == 0
+
+
+def test_integrated_world_wind_changes_flight_and_native_telemetry(core_library):
+    options = dict(seed=5, library=core_library, agents=1, steps=150, use_hive=False, adaptive=False,
+                   gyro_noise=0., accel_noise=0., gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.))
+    healthy = simulate(**options, scenario="healthy")
+    wind = simulate(**options, scenario="wind", wind_force=(1., -0.5, -0.3))
+    assert healthy.wind_rmse_m_s2 == 0
+    assert wind.wind_rmse_m_s2 == pytest.approx(math.sqrt((1.0 + .25 + .09) / 3))
+    assert wind.max_horizontal_drift_m > healthy.max_horizontal_drift_m
+    assert wind.altitude_rmse_m > healthy.altitude_rmse_m
+    assert wind.final_core_latents != healthy.final_core_latents
+    assert wind.core_updates == 149 and wind.core_invalid == 0

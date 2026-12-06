@@ -24,6 +24,12 @@ The phases below are ordered by dependencies. Work within a phase may proceed in
 - Compare nominal, heuristic and neural predictions with predeclared metrics, baselines and train/validation/test partitions. Quantify sensor bias, uncertainty, drift and out-of-distribution behavior; preserve an untouched final test set.
 - **Exit:** data contract and importer tests cover malformed/sparse/out-of-order inputs; another researcher can reproduce preprocessing, split and results on representative independently collected datasets. Measured labels, units and limitations are independently checked.
 
+## Integrated MVP stage 1 — 3D simulation and C++ bridge
+
+**Implemented for simulation, not flight validation.** The existing 3D rigid-body plant, baseline controller and C ABI run together through `sim.run_integrated`. Healthy, individual-rotor, wind and combined scenarios expose deterministic injection parameters; per-agent metrics prevent a healthy population from masking the affected aircraft. Native ABI parity, input bounds, analytical dynamics and numerical convergence are tested in CTest and pytest. See [integrated pipeline](integrated-pipeline.md) and [3D model](quad3d.md).
+
+The core remains a simplified diagnostic heuristic: it is not a physically calibrated estimator or an actuator controller. Completing this stage does not satisfy the independent validation or safety exit criteria of phases 2 and 3 below.
+
 ## Phase 2 — Physical model and estimators
 
 **Status: experimental 1D and 3D rigid-body models, online residual MLPs, and a C ABI/ctypes bridge implemented but not independently validated.** The 3D estimator combines a single-rotor torque hypothesis with neural residual predictions; its separation is not generally identifiable. See [vertical model](vertical-model.md) and [3D model](quad3d.md).
