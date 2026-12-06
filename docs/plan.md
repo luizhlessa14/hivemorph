@@ -39,6 +39,10 @@ The core remains a simplified diagnostic heuristic: it is not a physically calib
 - Test changes against diverse faults, healthy cases, mismatched airframes, sensor failures and independent recorded datasets. Compare transient and steady-state error, uncertainty calibration, false detections and compute cost, not just a favorable simulation.
 - **Exit:** assumptions and units reviewed, model checked against independent data with predefined acceptance thresholds, and neural improvements demonstrated against baselines without leakage across sessions or vehicles. Failure modes and uncertainty are documented.
 
+## Integrated MVP stage 2 — authenticated multi-agent experiment
+
+The main 3D loop now exposes a typed environmental/local estimator snapshot and reports paired baseline, solo and hive results with per-agent regression, recovery and failure metrics. Existing authentication and sequence checks are exercised through loss, delay and reordering, including invalid and replayed frame rejection. **The no-regression and no-negative-transfer acceptance criteria are not met:** healthy adaptation increases altitude error, and hive increases altitude RMSE under heterogeneous faults in the recorded experiment. See [results, definitions and reproducible commands](integrated-pipeline.md#paired-stage-2-evaluation-reproducible-snapshot). Separation by schema cannot guarantee semantic truth or prevent biased estimates; independent validation and a safe fallback are still needed.
+
 ## Phase 3 — Simulation and control research
 
 **Status: initial 3D translational/rotational plant with altitude/attitude PD, bounded mixer, rotor fault, wind and IMU simulation implemented; no validated flight controller or horizontal position controller.** See [3D model](quad3d.md).

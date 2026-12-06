@@ -1,6 +1,7 @@
 """Attitude/altitude baseline and experimental residual estimator; not for flight."""
 from __future__ import annotations
 import math
+from dataclasses import dataclass
 from models.residual import ResidualMLP
 from sim.math3d import cross, dot, euler, matvec, rotate, solve
 from sim.quad3d import QuadParams, State3D
@@ -32,6 +33,25 @@ def baseline_control(p: QuadParams, state: State3D, measured_gyro,
     return mix(p, (collective, *torques), efficiency)
 
 
+@dataclass(frozen=True)
+class EnvironmentalLatent3D:
+    """Shareable hypothesis: world-frame environmental acceleration, m/s²."""
+    wind_accel_m_s2: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class LocalLatent3D:
+    """Vehicle-specific hypotheses, never serialized in a hive wind frame."""
+    rotor_efficiency: tuple[float, float, float, float]
+    torque_residual_nm: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class ResidualLatent3D:
+    environment: EnvironmentalLatent3D
+    local: LocalLatent3D
+
+
 class ResidualEstimator3D:
     """Single-rotor torque hypothesis + three MLPs for remaining world force.
 
@@ -56,6 +76,15 @@ class ResidualEstimator3D:
     def wind_accel(self, motors, velocity):
         x = self.features(motors, velocity)
         return tuple(net.predict(x) for net in self.nets)
+
+    def latent(self, motors, velocity):
+        """Snapshot with explicit scopes; network code must select environment only.
+
+        Neural parameters, internal sensor biases and native state are local and
+        are not part of this snapshot or any shared payload.
+        """
+        return ResidualLatent3D(EnvironmentalLatent3D(self.wind_accel(motors, velocity)),
+                                LocalLatent3D(self.efficiency(), tuple(self.torque_residual)))
 
     def update(self, before: State3D, motors, gyro, specific_force, dt):
         """Update *after* the measurement; never receives the true fault or wind."""

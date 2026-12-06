@@ -31,8 +31,11 @@ jobs:
           HIVEMORPH_CORE_LIBRARY: ${{ github.workspace }}/build/libhivemorph_c_api.so
         run: python -m pytest -v
 
-      - name: Run integrated paired swarm benchmark
-        run: python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2
+      - name: Run integrated paired swarm benchmarks
+        run: |
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --scenario healthy
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --scenario heterogeneous --loss 0.2 --max-delay 12
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --scenario heterogeneous --loss 0.7 --max-delay 40
 
       - name: Compare integrated healthy and rotor-fault flights
         run: |

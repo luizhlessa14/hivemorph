@@ -178,7 +178,7 @@ def test_scenarios_and_injection_parameters_are_reproducible(core_library):
 def test_paired_summary_exposes_baseline_and_fault_agent(core_library):
     report = evaluate(seeds=[0, 1], library=core_library, agents=1, steps=120,
                       scenario="rotor", fault_rotor=3)
-    assert set(report["summary"]) == {"baseline", "solo", "hive"}
+    assert set(report["summary"]) == {"baseline", "solo", "hive", "paired_regressions"}
     for mode in ("baseline", "solo", "hive"):
         assert report["summary"][mode]["fault_agent_altitude_rmse_m"] >= 0
         assert report["summary"][mode]["fault_agent_tilt_rmse_deg"] > 0
@@ -214,3 +214,69 @@ def test_integrated_world_wind_changes_flight_and_native_telemetry(core_library)
     assert wind.altitude_rmse_m > healthy.altitude_rmse_m
     assert wind.final_core_latents != healthy.final_core_latents
     assert wind.core_updates == 149 and wind.core_invalid == 0
+
+
+def test_residual_latent_scopes_are_explicit():
+    from sim.quad3d import QuadParams, hover_state
+    from sim.quad3d_control import ResidualEstimator3D
+    p = QuadParams()
+    estimator = ResidualEstimator3D(p, 4)
+    state = hover_state(p)
+    estimator.loss[2] = .4
+    estimator.torque_residual = [1., 2., 3.]
+    latent = estimator.latent(state.motor_speed, state.velocity_m_s)
+    assert latent.local.rotor_efficiency == (1., 1., .6, 1.)
+    assert latent.local.torque_residual_nm == (1., 2., 3.)
+    assert len(latent.environment.wind_accel_m_s2) == 3
+    # Local snapshots are immutable and are not part of the wind-only frame.
+    key = bytes(range(32))
+    frame = encode_wind('agent', 1, latent.environment.wind_accel_m_s2, 1., key=key)
+    message, _ = verify_authenticated(frame, keys={'agent': key})
+    assert len(message.packet.payload) == 3
+    estimator.loss[2] = 0.
+    assert latent.local.rotor_efficiency[2] == .6
+
+
+def test_pipeline_drops_forged_and_replayed_frames(core_library, monkeypatch):
+    import sim.run_integrated as pipeline
+    original = pipeline.encode_wind
+    cache = {}
+    def corrupted_then_replayed(sender, sequence, wind, confidence, *, key):
+        frame = original(sender, sequence, wind, confidence, key=key)
+        if sequence == 5:
+            return frame[:-1] + bytes([frame[-1] ^ 1])
+        if sequence == 20:
+            return encode_authenticated(Message(1, sequence, quantize_latent(sender, [0., 0., 0.], confidence)), key=key)
+        if sequence == 10:
+            cache[sender] = frame
+        if sequence == 15:
+            return cache[sender]
+        return frame
+    monkeypatch.setattr(pipeline, 'encode_wind', corrupted_then_replayed)
+    result = pipeline.simulate(seed=1, use_hive=True, library=core_library, agents=2,
+                               steps=120, loss=0, max_delay=0)
+    assert result.messages_invalid == 4
+    assert result.messages_stale == 2
+    assert result.messages_accepted > 0
+    assert result.messages_delivered == result.messages_accepted + result.messages_stale + result.messages_invalid
+    assert result.messages_sent == result.messages_lost + result.messages_delivered + result.messages_in_flight
+
+
+def test_recovery_failure_metrics_and_regressions_are_visible(core_library):
+    healthy = evaluate(seeds=[0, 1], library=core_library, agents=2, steps=160,
+                       scenario='healthy', gyro_noise=0., accel_noise=0.,
+                       gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.))
+    base = healthy['summary']['baseline']
+    assert base['trajectory_rmse_m'] == pytest.approx(0., abs=1e-9)
+    assert base['recovered_agents'] == base['total_agents'] == 4
+    assert base['recovery_mean_s_recovered_only'] == 0
+    assert base['failure_rate'] == 0
+    r = healthy['summary']['paired_regressions']
+    expected = sum(run['hive']['per_agent_trajectory_rmse_m'][i] >
+                   run['solo']['per_agent_trajectory_rmse_m'][i] + 1e-9
+                   for run in healthy['runs'] for i in range(2))
+    assert r['hive']['agent_trajectory_rmse_m'] == expected
+    failed = simulate(seed=0, library=core_library, agents=1, steps=300,
+                      scenario='rotor', adaptive=False, use_hive=False)
+    assert failed.unsafe_agents == 1
+    assert failed.per_agent_recovery_s == (None,)

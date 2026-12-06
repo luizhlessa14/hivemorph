@@ -32,14 +32,16 @@ The old C++ `merge_hive_prior` method was removed: it blended all eight legacy d
 | State | Meaning | Scope |
 | --- | --- | --- |
 | `ENVIRONMENT_WIND_SCHEMA` (2) | Three values `(x,y,z)`, world-frame environmental acceleration in m/s²; each within ±5 | Only shareable vector |
-| Local 3D estimator | Four per-rotor efficiencies and neural model weights | Local only |
+| Local 3D estimator | Four per-rotor efficiencies, internal torque residual and neural model weights | Local only |
 | C++ legacy eight-vector | Four heuristic residual terms and four rotor-related proxies; not a calibrated physical schema | Local diagnostics only |
+
+`ResidualEstimator3D.latent()` returns an immutable snapshot with separate `environment` and `local` components; only the environmental component is passed to the wind node. Neural weights, sensor biases and the legacy C++ latent are not serialized. The estimator does not separately identify sensor bias; it can contaminate the wind hypothesis.
 
 The dedicated `WindInbox` authenticates, checks schema, dimension and range before the existing sequence filter and blend. The generic codec remains available for other experiments; it cannot guarantee that an authenticated sender's values truly represent wind. Shared estimates can be biased or poisoned despite the schema separation. Logs include per-agent local diagnostics for analysis; those fields do not enter packets.
 
 ## Network and comparison
 
-The comparison includes `baseline` (PD without adaptive corrections or sharing), `solo` (local adaptive estimation) and `hive` (local adaptive estimation plus sharing). The native C++ core receives every simulated sample in **all three** modes; its state is diagnostic and not used for physical control. With one agent, solo and hive have no peers and are identical. Runs use the same per-agent sensor-noise seeds, initial states, physical parameters and faults. Noise draws are paired, but trajectories and hence measured signals may differ after blending. Every `send_interval` ticks after native initialization, each sender creates one authenticated environmental frame and attempts delivery to each peer. Each recipient link independently loses packets with probability `loss`; otherwise a uniformly sampled integer delay in `[0, max_delay]` ticks can reorder frames. Frames arriving after the final tick remain in flight. The receiver drops duplicate or older sequence numbers, but does not enforce time-to-live: a delayed frame with a newer sequence can still be stale. Counts satisfy `sent = lost + delivered + in_flight` and `delivered = accepted + stale` for this simulation.
+The comparison includes `baseline` (PD without adaptive corrections or sharing), `solo` (local adaptive estimation) and `hive` (local adaptive estimation plus sharing). The native C++ core receives every simulated sample in **all three** modes; its state is diagnostic and not used for physical control. With one agent, solo and hive have no peers and are identical. Runs use the same per-agent sensor-noise seeds, initial states, physical parameters and faults. Noise draws are paired, but trajectories and hence measured signals may differ after blending. Every `send_interval` ticks after native initialization, each sender creates one authenticated environmental frame and attempts delivery to each peer. Each recipient link independently loses packets with probability `loss`; otherwise a uniformly sampled integer delay in `[0, max_delay]` ticks can reorder frames. Frames arriving after the final tick remain in flight. Invalid, forged and wrong-schema frames are rejected and counted without aborting the run; replayed frames are counted as stale. The receiver drops duplicate or older sequence numbers, but does not enforce time-to-live: a delayed frame with a newer sequence can still be stale. Counts satisfy `sent = lost + delivered + in_flight` and `delivered = accepted + stale + invalid` for this simulation.
 
 The keys are deterministic **public simulation-only keys**, not operational secrets. HMAC is exercised in memory, with no sockets, discovery, key management or durable replay protection. See [protocol](protocol.md) and [security](security.md).
 
@@ -47,3 +49,30 @@ Post-event errors are averaged across agents and time: wind RMSE is per-axis wor
 
 
 The CLI exposes rotor index and efficiency, injected wind force, IMU noise and bias. They are deterministic for a given seed. `configured_wind_force_n` reports the input argument, while `applied_event_wind_force_n` is zero in the healthy and rotor-only scenarios. The native legacy model still uses simplified heuristic dynamics, and its reported residuals must not be mistaken for a validated physical estimator.
+
+
+## Paired stage 2 evaluation (reproducible snapshot)
+
+Linux, Release build, seeds **0–4**, four agents, 300 steps at 0.02 s, event at step 100. Healthy has no wind or rotor loss. Both heterogeneous scenarios use the same shared wind `(0.4,-0.2,-0.6)` N and rotor efficiencies `[1.0, 0.75, 0.85, 0.60]` with distinct affected rotors. Send interval is 5 steps. Normal network: 20% loss and 0–12 steps delay; degraded: 70% loss and 0–40 steps delay. Noise draws are paired across controller modes. Reproduce using:
+
+```sh
+python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --scenario healthy --loss 0.2 --max-delay 12
+python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --scenario heterogeneous --loss 0.2 --max-delay 12
+python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --scenario heterogeneous --loss 0.7 --max-delay 40
+```
+
+| Scenario | Mode | 3D trajectory RMSE (m) | Tilt RMSE (°) | Recovery (s; recovered/total) | Failure rate |
+| --- | --- | ---: | ---: | --- | ---: |
+| Healthy | Baseline | 0.0201 | 0.0162 | 0.00; 20/20 | 0% |
+| Healthy | Solo | 0.0247 | 0.0162 | 0.00; 20/20 | 0% |
+| Healthy | Hive | 0.0246 | 0.0162 | 0.00; 20/20 | 0% |
+| Heterogeneous | Baseline | 7.7813 | 13.9058 | —; 0/20 | 75% |
+| Heterogeneous | Solo | 3.8734 | 5.3792 | —; 0/20 | 25% |
+| Heterogeneous | Hive | 3.8258 | 5.3296 | —; 0/20 | 25% |
+| Degraded network | Baseline | 7.7813 | 13.9058 | —; 0/20 | 75% |
+| Degraded network | Solo | 3.8734 | 5.3792 | —; 0/20 | 25% |
+| Degraded network | Hive | 3.8482 | 5.3527 | —; 0/20 | 25% |
+
+Trajectory RMSE is Euclidean position error to `(0,0,1)` m, averaged over agents and post-event samples; tilt RMSE is the body z-axis angle to world vertical. Recovery is the time from the event to the start of a final continuous interval where both position error ≤0.5 m and tilt ≤5° through the end of the run, with at least 1 s of observations. A dash means no agents recovered, not zero seconds; reports include per-agent `null` for unrecovered and average time **only over recovered agents**. Failure rate is the fraction of agent-runs ever outside the illustrative envelope described above. It is not a real crash rate.
+
+**Acceptance not met: no-regression/negative-transfer guarantee.** Healthy adaptive altitude RMSE is 0.01434 m versus approximately zero baseline. In the heterogeneous normal network, altitude RMSE is 0.11339 m hive versus 0.09921 m solo; hive altitude RMSE is worse for 13/20 paired agent-runs. Degraded network: 0.10729 m hive, worse in 15/20. The summary records paired regression counts at run and agent level using a 1e-9 absolute numerical tolerance; these are observations, not statistical significance tests or proofs. Shared environmental estimates can carry fault-induced bias, and authenticated peers can transmit incorrectly labelled values. More evaluation and a validated trust/fallback method are required before asserting absence of negative transfer. The tests exercise rejection and loss/reordering behavior, not a guarantee of flight performance.

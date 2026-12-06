@@ -13,6 +13,7 @@ from contextlib import ExitStack
 from core.binding import CoreModel
 from hive.consensus import HiveNode
 from hive.wind import WindInbox, encode_wind
+from hive.protocol import ProtocolError
 from sim.math3d import rotate
 from sim.quad3d import QuadParams, hover_state, step
 from sim.quad3d_control import ResidualEstimator3D, baseline_control
@@ -22,6 +23,9 @@ from sim.quad3d_control import ResidualEstimator3D, baseline_control
 class PipelineMetrics:
     wind_rmse_m_s2: float
     altitude_rmse_m: float
+    trajectory_rmse_m: float
+    per_agent_trajectory_rmse_m: tuple
+    per_agent_recovery_s: tuple
     tilt_rmse_deg: float
     max_tilt_deg: float
     saturation_fraction: float
@@ -39,6 +43,7 @@ class PipelineMetrics:
     messages_delivered: int
     messages_accepted: int
     messages_stale: int
+    messages_invalid: int
     messages_in_flight: int
     final_local_health: tuple
     final_true_health: tuple
@@ -107,12 +112,14 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     core_ready = [False] * agents
     pending: dict[int, list[tuple[int, bytes]]] = {}
     wind_truth = tuple(wind_force) if scenario in ("wind", "rotor_wind", "heterogeneous") else (0., 0., 0.)
-    sent = lost = delivered = accepted = stale = core_updates = core_invalid = 0
-    squared_wind = squared_alt = squared_health = squared_tilt = 0.0
+    sent = lost = delivered = accepted = stale = invalid = core_updates = core_invalid = 0
+    squared_wind = squared_alt = squared_trajectory = squared_health = squared_tilt = 0.0
     saturated_count = count = 0
     max_tilt = 0.0
     unsafe = [False] * agents
     per_alt = [0.0] * agents
+    per_trajectory = [0.0] * agents
+    last_unsettled_tick = [99] * agents
     per_tilt = [0.0] * agents
     per_saturated = [0] * agents
     final_true_health = [(1.,) * 4 for _ in ids]
@@ -134,7 +141,7 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                     local_efficiency, local_rotor = 1.0, 0
                 true_health = tuple(local_efficiency if event and r == local_rotor else 1.0 for r in range(4))
                 final_true_health[i] = true_health
-                predicted_health = estimators[i].efficiency() if adaptive else (1.,) * 4
+                predicted_health = estimators[i].latent(states[i].motor_speed, states[i].velocity_m_s).local.rotor_efficiency if adaptive else (1.,) * 4
                 wind_est = tuple(wind_nodes[i].latent) if adaptive else (0.,) * 3
                 command, saturated = baseline_control(p, states[i], gyro[i], predicted_health, wind_est)
                 before = states[i]
@@ -152,12 +159,18 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                 if adaptive:
                     estimators[i].update(before, states[i].motor_speed, gyro[i], accel, dt)
                     # Only local neural environmental estimates enter the wind node.
-                    wind_nodes[i].adapt_local(list(estimators[i].wind_accel(states[i].motor_speed, states[i].velocity_m_s)))
+                    latent = estimators[i].latent(states[i].motor_speed, states[i].velocity_m_s)
+                    wind_nodes[i].adapt_local(list(latent.environment.wind_accel_m_s2))
                 tilt = math.degrees(math.acos(max(-1., min(1., rotate(states[i].quaternion, (0., 0., 1.))[2]))))
                 max_tilt = max(max_tilt, tilt)
                 unsafe[i] |= tilt > 45 or not 0 < states[i].position_m[2] < 5 or math.hypot(*states[i].position_m[:2]) > 5
                 if event:
                     count += 1
+                    trajectory_sq = sum((states[i].position_m[j] - (1.0 if j == 2 else 0.0))**2 for j in range(3))
+                    squared_trajectory += trajectory_sq
+                    per_trajectory[i] += trajectory_sq
+                    if trajectory_sq > 0.5**2 or tilt > 5.0:
+                        last_unsettled_tick[i] = tick
                     squared_alt += (states[i].position_m[2]-1.0)**2
                     squared_tilt += tilt**2
                     saturated_count += saturated
@@ -183,19 +196,29 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                             pending.setdefault(due, []).append((recipient, frame))
             for recipient, frame in pending.pop(tick, []):
                 delivered += 1
-                if inboxes[recipient].receive(frame):
-                    accepted += 1
-                else:
-                    stale += 1
+                try:
+                    if inboxes[recipient].receive(frame):
+                        accepted += 1
+                    else:
+                        stale += 1
+                except ProtocolError:
+                    # Malformed, forged, wrong-schema or out-of-range traffic is dropped.
+                    invalid += 1
         final_core = tuple(core.state()[0] for core in cores)
+    # A recovered trajectory must remain in the tight envelope to the end,
+    # including at least one second of observations. Unrecovered is None.
+    recovery = tuple((last + 1 - 100)*dt if (steps-1-last)*dt >= 1.0 else None
+                     for last in last_unsettled_tick)
     return PipelineMetrics(math.sqrt(squared_wind/count), math.sqrt(squared_alt/count),
+                           math.sqrt(squared_trajectory/count),
+                           tuple(math.sqrt(v/(steps-100)) for v in per_trajectory), recovery,
                            math.sqrt(squared_tilt/count), max_tilt, saturated_count/count, sum(unsafe),
                            tuple(math.sqrt(v/(steps-100)) for v in per_alt),
                            tuple(math.sqrt(v/(steps-100)) for v in per_tilt),
                            tuple(v/(steps-100) for v in per_saturated), tuple(unsafe),
                            math.sqrt(squared_health/count),
                            max(math.hypot(*state.position_m[:2]) for state in states),
-                           core_updates, core_invalid, sent, lost, delivered, accepted, stale,
+                           core_updates, core_invalid, sent, lost, delivered, accepted, stale, invalid,
                            sum(len(x) for x in pending.values()),
                            tuple(est.efficiency() for est in estimators), tuple(final_true_health), final_core,
                            tuple(tuple(node.latent) for node in wind_nodes))
@@ -223,8 +246,25 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
     summary = {}
     for mode in ("baseline", "solo", "hive"):
         summary[mode] = {name: statistics.mean(run[mode][name] for run in runs)
-                         for name in ("wind_rmse_m_s2", "altitude_rmse_m", "tilt_rmse_deg", "max_tilt_deg",
+                         for name in ("wind_rmse_m_s2", "altitude_rmse_m", "trajectory_rmse_m", "tilt_rmse_deg", "max_tilt_deg",
                                       "saturation_fraction", "unsafe_agents", "health_rmse", "max_horizontal_drift_m")}
+    for mode in ("baseline", "solo", "hive"):
+        recovery_values = [value for run in runs for value in run[mode]["per_agent_recovery_s"] if value is not None]
+        summary[mode]["recovery_mean_s_recovered_only"] = statistics.mean(recovery_values) if recovery_values else None
+        summary[mode]["recovered_agents"] = len(recovery_values)
+        summary[mode]["total_agents"] = len(runs)*agents
+        summary[mode]["failure_rate"] = sum(run[mode]["unsafe_agents"] for run in runs)/(len(runs)*agents)
+    summary["paired_regressions"] = {
+        mode: {metric: sum(run[mode][metric] > run[reference][metric] + 1e-9 for run in runs)
+               for metric in ("trajectory_rmse_m", "altitude_rmse_m", "tilt_rmse_deg", "unsafe_agents")}
+        for mode, reference in (("solo", "baseline"), ("hive", "solo"))}
+    for mode, reference in (("solo", "baseline"), ("hive", "solo")):
+        summary["paired_regressions"][mode]["agent_trajectory_rmse_m"] = sum(
+            run[mode]["per_agent_trajectory_rmse_m"][i] > run[reference]["per_agent_trajectory_rmse_m"][i] + 1e-9
+            for run in runs for i in range(agents))
+        summary["paired_regressions"][mode]["agent_altitude_rmse_m"] = sum(
+            run[mode]["per_agent_altitude_rmse_m"][i] > run[reference]["per_agent_altitude_rmse_m"][i] + 1e-9
+            for run in runs for i in range(agents))
     if scenario in ("rotor", "rotor_wind"):
         for mode in ("baseline", "solo", "hive"):
             summary[mode]["fault_agent_altitude_rmse_m"] = statistics.mean(
