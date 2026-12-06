@@ -1,7 +1,9 @@
 """Research-only core checks; not claims about the simulator or flight safety."""
 import ctypes
+
 import numpy as np
 import pytest
+
 from core.binding import RbfField, SpatialRbfFilter
 
 

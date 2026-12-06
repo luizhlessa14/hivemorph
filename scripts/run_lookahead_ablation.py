@@ -4,9 +4,11 @@ For before/after comparisons run this exact script against each source checkout
 and its matching native library. No controller, estimator or network sees truth.
 """
 from __future__ import annotations
+
 import argparse
 import json
 from pathlib import Path
+
 from hive.wind import HybridWindInbox
 from sim.run_integrated import evaluate
 

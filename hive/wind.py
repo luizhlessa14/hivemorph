@@ -6,7 +6,14 @@ from collections.abc import Mapping
 
 from hive.auth import AuthenticatedPeerInbox, encode_authenticated, verify_authenticated
 from hive.consensus import HiveNode, QuantizedPacket, dequantize_latent, quantize_latent
-from hive.protocol import ENVIRONMENT_WIND_SCHEMA, HYBRID_RESIDUAL_SCHEMA, ROBUST_WIND_SCHEMA, SPECTRAL_RESIDUAL_SCHEMA, Message, ProtocolError
+from hive.protocol import (
+    ENVIRONMENT_WIND_SCHEMA,
+    HYBRID_RESIDUAL_SCHEMA,
+    ROBUST_WIND_SCHEMA,
+    SPECTRAL_RESIDUAL_SCHEMA,
+    Message,
+    ProtocolError,
+)
 
 WIND_LIMIT = 5.0  # m/s², numerical protocol bound, not a flight-safety limit.
 

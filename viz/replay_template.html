@@ -1,40 +1,74 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>HiveMorph preliminary offline replay</title>
-<style>body{background:#101820;color:#e3f1f1;font:16px sans-serif;margin:2rem}canvas{background:#1d3038;border:1px solid #6bb;width:min(90vw,720px);height:min(70vw,540px)}label{display:block;margin:1rem 0}#status{white-space:pre-wrap}</style></head><body>
-<h1>Offline position replay — preliminary</h1>
-<p>Research simulation only. XY projection of measured positions; not a flight controller. Missing field, anchors and links are not represented.</p>
-<label>Import a local report or trace <input id="file" type="file" accept="application/json,.json"></label>
-<canvas id="view" width="720" height="540"></canvas><div id="status"></div>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HiveMorph · Offline replay</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui,sans-serif;background:#0b141d;color:#deebed}body{margin:0}header{padding:18px 24px;border-bottom:1px solid #28404a;display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap}h1{font-size:18px;margin:0}small{color:#9db6bb}.layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:16px;padding:16px}canvas{width:100%;height:min(68vh,700px);display:block;background:#101e29;border:1px solid #28404a;border-radius:8px;touch-action:none}.panel{background:#14242e;border:1px solid #28404a;border-radius:8px;padding:16px}.controls{display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap}button,input{accent-color:#60d7c4}button{background:#254651;color:white;border:1px solid #43636c;padding:7px 12px;border-radius:5px;cursor:pointer}input[type=range]{flex:1;min-width:150px}label{display:block;margin:9px 0}#hud{white-space:pre-wrap;line-height:1.5;overflow-wrap:anywhere}.legend{line-height:1.8;color:#acc4c8}.true{color:#70d8ff}.rbf{color:#7af2b6}.error{color:#ffbd73}.anchor{color:#ff76b6}.edge{color:#aabfef}@media(max-width:800px){.layout{grid-template-columns:1fr}canvas{height:55vh}}
+</style></head><body>
+<header><div><h1>HiveMorph <small> / offline replay</small></h1><small>Research simulation only · not a flight controller</small></div><label>Import local report or trace <input id="file" type="file" accept="application/json,.json"></label></header>
+<main class="layout"><section><canvas id="view" width="1200" height="700"></canvas><div class="controls"><button id="play">Pause</button><input id="seek" type="range" min="0" value="0" step="1"><span id="clock"></span><button id="reset">Reset camera</button></div><small>Drag to orbit · wheel to zoom · positions and estimates are measured, not flight data.</small></section>
+<aside class="panel"><h2>Scene</h2><div class="legend"><span class="true">━ truth acceleration</span><br><span class="rbf">━ RBF estimate</span><br><span class="error">━ estimate − truth</span><br><span class="anchor">● admitted anchors</span><br><span class="edge">━ accepted authenticated messages</span><br>● drones: green healthy estimate → red degraded estimate</div><p><small>RBF is receiver 0's leave-one-owner-out acceleration estimate, not air velocity. Ground truth is for visualization only. Empty fields mean unavailable, not zero error.</small></p><h2>Frame diagnostics</h2><div id="hud">Loading…</div></aside></main>
 <script type="application/json" id="trace">__TRACE_JSON__</script>
 <script>
 'use strict';
-const canvas=document.getElementById('view'), status=document.getElementById('status');
-const gl=canvas.getContext('webgl2');
-if (!gl) { status.textContent='WebGL2 is unavailable.'; } else {
-  const shader=(type, source)=>{const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));return s;};
+const canvas=document.getElementById('view'), hud=document.getElementById('hud'), seek=document.getElementById('seek'), play=document.getElementById('play'), clock=document.getElementById('clock');
+const gl=canvas.getContext('webgl2',{antialias:true});
+if (!gl) { hud.textContent='WebGL2 is unavailable in this browser.'; } else {
+  const shader=(type,source)=>{const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;};
   const program=gl.createProgram();
-  gl.attachShader(program,shader(gl.VERTEX_SHADER,'#version 300 es\nin vec2 p;void main(){gl_Position=vec4(p,0.,1.);gl_PointSize=12.;}'));
-  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,'#version 300 es\nprecision mediump float;out vec4 color;void main(){color=vec4(.35,.9,.8,1.);}'));
-  gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
-  gl.useProgram(program);
-  const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,8*2*4,gl.DYNAMIC_DRAW);
-  const loc=gl.getAttribLocation(program,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
-  const coords=new Float32Array(16);
-  let frames=[], start=performance.now();
+  gl.attachShader(program,shader(gl.VERTEX_SHADER,'#version 300 es\nin vec3 p; in vec3 c; uniform mat4 m; out vec3 color; uniform float size; void main(){gl_Position=m*vec4(p,1.);gl_PointSize=size;color=c;}'));
+  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,'#version 300 es\nprecision mediump float;in vec3 color;out vec4 outColor;void main(){outColor=vec4(color,1.);}'));
+  gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
+  const buffer=gl.createBuffer(), data=new Float32Array(120000);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,data.byteLength,gl.DYNAMIC_DRAW);
+  const pos=gl.getAttribLocation(program,'p'), col=gl.getAttribLocation(program,'c');gl.enableVertexAttribArray(pos);gl.vertexAttribPointer(pos,3,gl.FLOAT,false,24,0);gl.enableVertexAttribArray(col);gl.vertexAttribPointer(col,3,gl.FLOAT,false,24,12);
+  const mat=gl.getUniformLocation(program,'m'), pointSize=gl.getUniformLocation(program,'size');
+  let frames=[],index=0,running=true,last=performance.now(),elapsed=0,yaw=.7,pitch=.65,zoom=10,drag=null;
+  const vec=(v,n)=>Array.isArray(v)&&v.length===n&&v.every(Number.isFinite);
   function load(value){
     const trace=value.replay_trace || value;
-    if(!trace || !Array.isArray(trace.frames) || !trace.frames.length || trace.frames.length>100000) throw Error('Invalid trace');
-    for(const f of trace.frames){if(!Number.isFinite(f.time_s)||!Array.isArray(f.measured_positions_m)||f.measured_positions_m.length>8||f.measured_positions_m.some(p=>!Array.isArray(p)||p.length!==3||p.some(x=>!Number.isFinite(x)))) throw Error('Invalid frame');}
-    frames=trace.frames;start=performance.now();
+    if(!trace||trace.format!=='hivemorph-replay'||trace.schema_version!=='1.0'||!Array.isArray(trace.frames)||!trace.frames.length||trace.frames.length>100000)throw Error('Unsupported or invalid replay schema.');
+    let previous=-1;
+    for(const f of trace.frames){
+      if(!Number.isFinite(f.time_s)||f.time_s<=previous||!Array.isArray(f.drones)||!f.drones.length||f.drones.length>8||f.drones.some(d=>!d||typeof d.id!=='string'||!vec(d.position_m,3)||!vec(d.estimated_rotor_efficiency,4))||!f.visualization_ground_truth||!Array.isArray(f.visualization_ground_truth.wind_grid)||!Array.isArray(f.rbf_grid)||!Array.isArray(f.anchors)||!Array.isArray(f.authenticated_edges)||!Array.isArray(f.hybrid_diagnostics)||f.anchors.length>48||f.rbf_grid.length>100||f.visualization_ground_truth.wind_grid.length>100||f.authenticated_edges.length>1000)throw Error('Invalid frame.');
+      for(const p of [...f.rbf_grid,...f.visualization_ground_truth.wind_grid])if(!p||!vec(p.position_m,3)||!vec(p.acceleration_m_s2,3))throw Error('Invalid grid.');
+      for(const a of f.anchors)if(!a||!vec(a.position_m,3))throw Error('Invalid anchor.');
+      for(const e of f.authenticated_edges)if(!e||typeof e.sender!=='string'||typeof e.recipient!=='string')throw Error('Invalid link.');
+      for(const d of f.hybrid_diagnostics)if(d!==null&&(!d||!vec(d.largest,3)||!vec(d.critical,3)||!vec(d.effective,3)||!Array.isArray(d.dirichlet)||!Array.isArray(d.regime)))throw Error('Invalid diagnostics.');
+      previous=f.time_s;
+    }
+    frames=trace.frames;index=0;elapsed=0;last=performance.now();seek.max=frames.length-1;seek.value=0;hud.textContent='';
   }
-  try{load(JSON.parse(document.getElementById('trace').textContent));}catch(e){status.textContent=e.message;}
-  document.getElementById('file').addEventListener('change',async e=>{try{const file=e.target.files[0];if(!file||file.size>50000000) throw Error('File too large');load(JSON.parse(await file.text()));}catch(err){status.textContent=err.message;}});
+  try{load(JSON.parse(document.getElementById('trace').textContent));}catch(e){hud.textContent=e.message;}
+  document.getElementById('file').addEventListener('change',async e=>{try{const file=e.target.files[0];if(!file||file.size>50000000)throw Error('File missing or too large.');load(JSON.parse(await file.text()));}catch(err){hud.textContent=err.message;}});
+  play.onclick=()=>{running=!running;play.textContent=running?'Pause':'Play';last=performance.now();};
+  seek.oninput=()=>{index=Number(seek.value);elapsed=0;last=performance.now();};
+  document.getElementById('reset').onclick=()=>{yaw=.7;pitch=.65;zoom=10;};
+  canvas.onpointerdown=e=>{drag=[e.clientX,e.clientY];canvas.setPointerCapture(e.pointerId);};
+  canvas.onpointermove=e=>{if(drag){yaw+=(e.clientX-drag[0])*.01;pitch=Math.max(-1.45,Math.min(1.45,pitch+(e.clientY-drag[1])*.01));drag=[e.clientX,e.clientY];}};
+  canvas.onpointerup=()=>{drag=null;};canvas.onpointercancel=()=>{drag=null;};canvas.onwheel=e=>{e.preventDefault();zoom=Math.max(3,Math.min(40,zoom*Math.exp(e.deltaY*.001)));};
+  function matrix(){
+    const eye=[zoom*Math.cos(pitch)*Math.sin(yaw),zoom*Math.cos(pitch)*Math.cos(yaw),1+zoom*Math.sin(pitch)], target=[0,0,1];
+    const z=eye.map((v,i)=>(v-target[i])/zoom), x=[z[1],-z[0],0], xl=Math.hypot(...x);x[0]/=xl;x[1]/=xl;
+    const y=[z[1]*x[2]-z[2]*x[1],z[2]*x[0]-z[0]*x[2],z[0]*x[1]-z[1]*x[0]], dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0), aspect=canvas.width/canvas.height, f=1/Math.tan(Math.PI/6), near=.1,far=100;
+    const view=[x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,eye),-dot(y,eye),-dot(z,eye),1], proj=[f/aspect,0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0], out=new Float32Array(16);
+    for(let c=0;c<4;c++)for(let r=0;r<4;r++)for(let k=0;k<4;k++)out[c*4+r]+=proj[k*4+r]*view[c*4+k];return out;
+  }
   function render(now){
-    if(frames.length){const duration=frames[frames.length-1].time_s||1, t=((now-start)/1000)%duration;
-      let lo=0,hi=frames.length-1;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(frames[mid].time_s<=t)lo=mid;else hi=mid-1;}
-      const f=frames[lo], points=f.measured_positions_m;for(let i=0;i<points.length;i++){coords[2*i]=points[i][0]/5;coords[2*i+1]=points[i][1]/5;}
-      gl.viewport(0,0,canvas.width,canvas.height);gl.clearColor(.07,.12,.15,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferSubData(gl.ARRAY_BUFFER,0,coords);gl.drawArrays(gl.POINTS,0,points.length);
-      status.textContent='t = '+f.time_s.toFixed(2)+' s • '+points.length+' drones • measured XY, ±5 m';}
+    if(frames.length){
+      if(running&&frames.length>1){elapsed+=(now-last)/1000;while(elapsed>=Math.max(.001,frames[Math.min(index+1,frames.length-1)].time_s-frames[index].time_s)&&index<frames.length-1){elapsed-=frames[index+1].time_s-frames[index].time_s;index++;}if(index===frames.length-1&&elapsed>.3){index=0;elapsed=0;}}last=now;
+      const f=frames[index];seek.value=index;clock.textContent=f.time_s.toFixed(2)+' s';let count=0;
+      function vertex(p,c){if(count+6>data.length)return;data.set([...p,...c],count);count+=6;}
+      function line(a,b,c){vertex(a,c);vertex(b,c);}
+      function arrow(p,v,c){const scale=.6, end=p.map((x,i)=>x+v[i]*scale);line(p,end,c);const len=Math.hypot(...v);if(len>1e-8){const back=end.map((x,i)=>x-v[i]/len*.12);line(end,[back[0]-.06,back[1],back[2]],c);line(end,[back[0]+.06,back[1],back[2]],c);}}
+      for(let i=-4;i<=4;i++){line([i,-4,0],[i,4,0],[.18,.25,.28]);line([-4,i,0],[4,i,0],[.18,.25,.28]);}
+      const droneById=new Map(f.drones.map(d=>[d.id,d]));for(const e of f.authenticated_edges.slice(0,1000)){const a=droneById.get(e.sender),b=droneById.get(e.recipient);if(a&&b)line(a.position_m,b.position_m,[.5,.6,.8]);}
+      for(const p of f.visualization_ground_truth.wind_grid)arrow(p.position_m,p.acceleration_m_s2,[.4,.8,1]);
+      const truth=new Map(f.visualization_ground_truth.wind_grid.map(p=>[JSON.stringify(p.position_m),p]));
+      for(const p of f.rbf_grid){arrow(p.position_m,p.acceleration_m_s2,[.4,1,.65]);const t=truth.get(JSON.stringify(p.position_m));if(t&&Array.isArray(p.used_axis)&&p.used_axis.length===3&&p.used_axis.every(x=>x>0))arrow(p.position_m,p.acceleration_m_s2.map((x,i)=>x-t.acceleration_m_s2[i]),[1,.7,.35]);}
+      const lineCount=count/6;for(const a of f.anchors)vertex(a.position_m,[1,.35,.7]);const anchorCount=count/6-lineCount;
+      for(const d of f.drones){const health=Math.max(0,Math.min(1,Math.min(...d.estimated_rotor_efficiency)));vertex(d.position_m,[1-health,health,.35]);}
+      gl.viewport(0,0,canvas.width,canvas.height);gl.clearColor(.04,.08,.11,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.uniformMatrix4fv(mat,false,matrix());gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferSubData(gl.ARRAY_BUFFER,0,data.subarray(0,count));gl.drawArrays(gl.LINES,0,lineCount);gl.uniform1f(pointSize,7);gl.drawArrays(gl.POINTS,lineCount,anchorCount);gl.uniform1f(pointSize,14);gl.drawArrays(gl.POINTS,lineCount+anchorCount,f.drones.length);
+      const d=f.hybrid_diagnostics[0];hud.textContent='t = '+f.time_s.toFixed(2)+' s\nDrones: '+f.drones.length+'  ·  Anchors: '+f.anchors.length+'\nAccepted links: '+f.authenticated_edges.length+'\n'+f.drones.map(x=>x.id+'  health min '+Math.min(...x.estimated_rotor_efficiency).toFixed(2)).join('\n')+'\n\nReceiver 0: '+(d?'λ '+JSON.stringify(d.largest)+'\nthreshold '+JSON.stringify(d.critical)+'\nN_eff '+JSON.stringify(d.effective)+'\nE_dir '+JSON.stringify(d.dirichlet)+'\nregime '+JSON.stringify(d.regime):'hybrid diagnostics unavailable');
+    }
     requestAnimationFrame(render);
   }
   requestAnimationFrame(render);

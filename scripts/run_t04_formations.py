@@ -1,11 +1,13 @@
 """Paired experimental gust column and isolated-scout attack (simulation only)."""
 from __future__ import annotations
-from dataclasses import asdict
+
 import argparse
 import json
 import math
-from pathlib import Path
 import statistics
+from dataclasses import asdict
+from pathlib import Path
+
 from hive.wind import HybridWindInbox
 from sim.run_integrated import simulate
 
@@ -13,10 +15,10 @@ from sim.run_integrated import simulate
 def run_one(seed, mode, formation, library, steps, horizon):
     frames = []
     attack = formation == 'isolated_scout'
-    options = dict(seed=seed, library=library, agents=4, steps=steps, formation=formation,
-                   scenario='wind', environment='shear' if attack else 'gust',
-                   attack_count=int(attack), attack_type='extreme', spectral_window=8,
-                   visualization_sink=frames.append)
+    options = {'seed': seed, 'library': library, 'agents': 4, 'steps': steps, 'formation': formation,
+                   'scenario': 'wind', 'environment': 'shear' if attack else 'gust',
+                   'attack_count': int(attack), 'attack_type': 'extreme', 'spectral_window': 8,
+                   'visualization_sink': frames.append}
     options['use_hive'] = mode in ('hive', 'hybrid')
     options['adaptive'] = mode != 'baseline'
     if mode == 'hybrid':

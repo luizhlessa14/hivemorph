@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import asdict, dataclass
 import json
 import math
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from models.residual import ResidualMLP

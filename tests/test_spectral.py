@@ -54,8 +54,8 @@ def test_spectral_numpy_parity(core_library):
 
 
 def test_spectral_validation_reset_and_direct_c_abi(core_library):
-    for kwargs in (dict(nodes=1, window=4, sigma=[1]*3), dict(nodes=4,window=129,sigma=[1]*3),
-                   dict(nodes=4,window=4,sigma=[0,1,1]), dict(nodes=4,window=4,sigma=[float('nan')]*3)):
+    for kwargs in ({'nodes': 1, 'window': 4, 'sigma': [1]*3}, {'nodes': 4,'window': 129,'sigma': [1]*3},
+                   {'nodes': 4,'window': 4,'sigma': [0,1,1]}, {'nodes': 4,'window': 4,'sigma': [float('nan')]*3}):
         with pytest.raises(ValueError):
             SpectralFilter(**kwargs, library=core_library)
     with SpectralFilter(4,4,[1]*3,library=core_library) as f:
@@ -75,8 +75,8 @@ def test_spectral_validation_reset_and_direct_c_abi(core_library):
 
 def test_spectral_pipeline_complete_columns_and_no_imputation(core_library):
     from sim.run_integrated import simulate
-    options = dict(seed=0, use_hive=True, library=core_library, agents=4, steps=300,
-                   scenario='heterogeneous', aggregation='spectral', spectral_window=8)
+    options = {'seed': 0, 'use_hive': True, 'library': core_library, 'agents': 4, 'steps': 300,
+                   'scenario': 'heterogeneous', 'aggregation': 'spectral', 'spectral_window': 8}
     good = simulate(**options, loss=.2, max_delay=12)
     assert good.spectral_windows > 0 and good.spectral_ready > 0
     assert sum(good.axis_fusions) > 0

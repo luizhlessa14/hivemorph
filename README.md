@@ -96,6 +96,22 @@ python -m scripts.run_mvp_demo --library build/libhivemorph_c_api.so --output bu
 
 This runs the paired 3D/C++/authenticated-hive benchmark and records actual simulated IMU-style samples from separate flights. It validates and converts them, replays each into a fresh native core, and writes `report.json`, `report.md`, `synthetic_imu.csv` and `world_telemetry.csv`. It is offline and never connects to hardware. The adapter accepts explicitly normalized FLU/ENU CSV, not raw MAVLink; commands are not assumed to be motor states. See [telemetry](docs/telemetry.md). Healthy regression and negative transfer remain unresolved in general; see [spectral evaluation](docs/spectral-filter.md) for false positives and adversarial limitations.
 
+### Offline 3D replay
+
+The demo also emits a schema 1.0 `replay_trace` in `report.json` and a standalone
+`replay.html`; open the HTML locally in a WebGL2-capable browser, or import a
+local report or trace using the file picker. Drag to orbit, use the wheel to
+zoom, and use the timeline to inspect synchronized diagnostics. No CDN or
+server is required. `--no-replay` skips collection and export; use `--hybrid`
+to record the shear scenario with experimental RBF diagnostics. In robust mode
+or before the hybrid filter has data, RBF fields and anchors can be empty. The
+field shows receiver 0's leave-one-owner-out acceleration estimate, **not** wind
+velocity. Truth is isolated under `visualization_ground_truth`, solely for
+visualization; links denote accepted authenticated simulation messages, not
+verified identity or real network security. See [spectral/RBF evaluation](docs/spectral-rbf-field.md)
+for the actual measured results and the unresolved lookahead and negative-transfer
+limitations. These experiments are not flight validation.
+
 ## Offline telemetry
 
 ```sh

@@ -1,10 +1,10 @@
 """Offline telemetry validation and time-split neural evaluation."""
-from dataclasses import replace
 import csv
 import json
 import math
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -86,7 +86,7 @@ def test_cli_pipeline_and_invalid_file(tmp_path):
     with path.open(newline="", encoding="utf-8") as file:
         assert next(csv.reader(file)) == list(FIELDS)
     bad = subprocess.run([sys.executable, "-m", "telemetry.evaluate", str(tmp_path / "missing.csv")],
-                         capture_output=True, text=True)
+                         capture_output=True, check=False, text=True)
     assert bad.returncode != 0
     assert "error:" in bad.stderr
     assert "Traceback" not in bad.stderr

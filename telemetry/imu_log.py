@@ -7,11 +7,12 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import dataclass
+import itertools
 import json
 import math
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from pathlib import Path
 
 from core.binding import CoreModel
 from sim.math3d import rotate
@@ -123,7 +124,7 @@ def convert(path: str | Path, *, max_gap_s: float = 1.0):
         issue("empty", 0, "no samples")
     details = {}
     for sid, rows in sorted(sessions.items()):
-        intervals = [b.timestamp_s-a.timestamp_s for a, b in zip(rows, rows[1:])]
+        intervals = [b.timestamp_s-a.timestamp_s for a, b in itertools.pairwise(rows)]
         details[sid] = {"samples": len(rows), "start_s": rows[0].timestamp_s, "end_s": rows[-1].timestamp_s,
                         "min_interval_s": min(intervals) if intervals else None,
                         "max_interval_s": max(intervals) if intervals else None}

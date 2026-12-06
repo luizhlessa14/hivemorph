@@ -1,5 +1,7 @@
 import math
+
 import pytest
+
 from sim.wind_field import WindField
 
 
@@ -67,7 +69,8 @@ def test_pipeline_samples_field_at_each_plant_position(monkeypatch, core_library
 
 def test_uniform_explicit_is_default(core_library):
     from dataclasses import asdict
+
     from sim.run_integrated import simulate
 
-    kwargs = dict(seed=3, use_hive=True, library=core_library, agents=2, steps=110, scenario='wind')
+    kwargs = {"seed": 3, "use_hive": True, "library": core_library, "agents": 2, "steps": 110, "scenario": 'wind'}
     assert asdict(simulate(**kwargs)) == asdict(simulate(**kwargs, environment='uniform'))

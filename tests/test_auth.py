@@ -4,10 +4,17 @@ import zlib
 
 import pytest
 
-from hive.auth import (AUTH_MAGIC, MAX_AUTH_FRAME_BYTES, TAG_BYTES, AuthenticationError,
-                       AuthenticatedPeerInbox, encode_authenticated, verify_authenticated)
+from hive.auth import (
+    AUTH_MAGIC,
+    MAX_AUTH_FRAME_BYTES,
+    TAG_BYTES,
+    AuthenticatedPeerInbox,
+    AuthenticationError,
+    encode_authenticated,
+    verify_authenticated,
+)
 from hive.consensus import HiveNode, quantize_latent
-from hive.protocol import Message, SYNTHETIC_VECTOR_SCHEMA
+from hive.protocol import SYNTHETIC_VECTOR_SCHEMA, Message
 from sim.run_benchmark import run_simulation
 
 KEY_A = bytes(range(32))  # Public test vector only; never use for real keys.
@@ -81,8 +88,8 @@ def test_authentication_happens_before_sequence_and_state_updates():
 def test_authenticated_simulation_preserves_loss_and_delay_behavior():
     for topology in ("ring", "full"):
         for loss in (0.0, 0.3, 1.0):
-            options = dict(scenario="rotor_degradation", num_agents=5, steps=25, use_hive=True,
-                           seed=9, topology=topology, packet_loss=loss, delay_steps=2)
+            options = {"scenario": "rotor_degradation", "num_agents": 5, "steps": 25, "use_hive": True,
+                           "seed": 9, "topology": topology, "packet_loss": loss, "delay_steps": 2}
             assert run_simulation(**options, authenticated=True) == run_simulation(**options)
     with pytest.raises(ValueError):
         run_simulation("wind_shear", 1, 1, True, authenticated=1)
@@ -117,3 +124,19 @@ def test_authenticated_wire_test_vector():
     )
     assert encode_authenticated(message(), key=KEY_A) == expected
     assert verify_authenticated(expected, keys={"a": KEY_A})[0] == message()
+
+
+def test_hmac_verification_uses_constant_time_comparison(monkeypatch):
+    from hive import auth
+
+    calls = []
+    original = auth.hmac.compare_digest
+
+    def compare(actual, expected):
+        calls.append((actual, expected))
+        return original(actual, expected)
+
+    monkeypatch.setattr(auth.hmac, 'compare_digest', compare)
+    frame = encode_authenticated(message(), key=KEY_A)
+    assert verify_authenticated(frame, keys={'a': KEY_A})[0] == message()
+    assert len(calls) == 1 and all(len(value) == TAG_BYTES for value in calls[0])

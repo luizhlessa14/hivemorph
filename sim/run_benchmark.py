@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from hive.consensus import HiveNode
 from hive.auth import AuthenticatedPeerInbox, encode_authenticated
+from hive.consensus import HiveNode
 from hive.policy import SelectivePolicy
-from hive.protocol import MAX_PEERS, Message, PeerInbox, SYNTHETIC_VECTOR_SCHEMA, encode
+from hive.protocol import MAX_PEERS, SYNTHETIC_VECTOR_SCHEMA, Message, PeerInbox, encode
 
 SCENARIOS: dict[str, list[float]] = {
     "rotor_degradation": [0.35, -0.20, 0.15, -0.45, -0.30, 0.05, 0.05, 0.05],

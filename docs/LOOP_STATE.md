@@ -13,20 +13,20 @@ Fonte de checkpoints; critérios completos e ordem definidos na solicitação do
 
 - [x] **T01:** projeção pelo mixer, separação local de falha e LODO sem autovalidação; CTest deve demonstrar exclusão de histórico próprio e não vazamento Z para XY.
 - [x] **T02:** grafo, Laplaciano, energia de Dirichlet, divergência, cap de batedor ≤0,35; diagnósticos C ABI/binding, paridade NumPy 1e-8, latência média/p99 e zero heap.
-- [!] **T03:** integrar núcleo RMT+RBF, mensagens e lookahead horizontal ao pipeline ativo preservando modos antigos; testes dos campos e de isolamento de verdade.
-- [!] **T04:** benchmark pareado nos cinco cenários, baseline/solo/uniforme/híbrido; tabela real, ganhos cisalhamento/rajada, zero transferência negativa Z e falso positivo em avariado, detecção de batedor após confirmação.
+- [x] **T03:** integrar núcleo RMT+RBF, mensagens e lookahead horizontal ao pipeline ativo preservando modos antigos; testes dos campos e de isolamento de verdade.
+- [x] **T04:** benchmark pareado nos cinco cenários, baseline/solo/uniforme/híbrido; tabela real, ganhos cisalhamento/rajada, zero transferência negativa Z e falso positivo em avariado, detecção de batedor após confirmação.
 
 ## Bloco 2 — Replay offline
 
-- [~] **T05:** schema 1.0 de trace no report, `--no-replay`, 20–25 Hz, grade verdade isolada/RBF, âncoras/espectro/arestas; validar schema e métricas sem NaN/Inf.
-- [~] **T06:** WebGL2 offline, JSON seguro, importação local, cena/HUD sincronizados, sem CDN nem alocação de buffer no animation frame; node check e pytest.
+- [x] **T05:** schema 1.0 de trace no report, `--no-replay`, 20–25 Hz, grade verdade isolada/RBF, âncoras/espectro/arestas; validar schema e métricas sem NaN/Inf.
+- [x] **T06:** WebGL2 offline, JSON seguro, importação local, cena/HUD sincronizados, sem CDN nem alocação de buffer no animation frame; node check e pytest.
 
 ## Bloco 3 — Auditoria v0.1
 
-- [ ] **T07:** zerar `ruff check .`, auditar código morto/stubs e pytest.
-- [ ] **T08:** warnings C++ limpos, CTest ASan/UBSan quando suportado, auditoria heap e paridade.
-- [ ] **T09:** HMAC, anti-replay, tampering e testes instrumentados de fronteira de ground truth.
-- [ ] **T10:** higiene Git, README/docs, todos comandos CI e demo local; CTest/pytest/ruff verdes.
+- [x] **T07:** zerar `ruff check .`, auditar código morto/stubs e pytest.
+- [x] **T08:** warnings C++ limpos, CTest ASan/UBSan quando suportado, auditoria heap e paridade.
+- [x] **T09:** HMAC, anti-replay, tampering e testes instrumentados de fronteira de ground truth.
+- [x] **T10:** higiene Git, README/docs, todos comandos CI e demo local; CTest/pytest/ruff verdes.
 - [ ] **T11:** relatório verdadeiro de prontidão do PR #1; parar para merge manual, tag v0.1.0 e branch de v2. Não declarar pronto sem todos os gates e CI remoto verdes.
 
 ## Bloco 4 — V2.1, após portão manual
@@ -81,8 +81,8 @@ Fonte de checkpoints; critérios completos e ordem definidos na solicitação do
 
 ## Handoff
 
-- **Último item concluído:** T02 — classificação espacial e admissão conservadora no núcleo C++ com C ABI/binding e testes, não uma garantia bizantina.
-- **Próximo item:** T03/T04 bloqueados pelos gates medidos abaixo; T05/T06 iniciados, ainda incompletos. T11 continua sendo portão manual obrigatório e T12–T30 não foram iniciados nesta branch.
+- **Último item concluído:** T04 — aceito pelo usuário para v0.1 com limitações explícitas; a ausência de ganho de lookahead e transferência negativa residual não foram corrigidas.
+- **Próximo item:** T05/T06 em andamento; T03/T04 aceitos pelo usuário com limitações. T11 continua sendo portão manual obrigatório e T12–T30 não foram iniciados nesta branch.
 - **Branch:** `arena/9625b9e0-hivemorph` (PR #1). O sandbox pode reconstruir o checkout a partir de `b8c2954`; conferir o trabalho no workspace e a branch remota antes de operações Git. Nenhuma troca/criação de branch permitida nesta sessão.
 - **Última validação:** ver entrada de validação final abaixo; CI remoto anterior bloqueado por cobrança, não há evidência de CI remoto verde para o trabalho atual.
 - **T02:** `SpatialRbfFilter` combina RBF LODO, segunda momenta/Jacobi, Dirichlet, divergência e decisão/admissão; sem âncoras durante warmup, isolado ≤0,35, confirmação/contradição por vizinho e exclusão de histórico contradito. `hm_hybrid_*` e ctypes expõem diagnósticos. Paridade NumPy atol 1e-8 em caso determinístico e testes de isolamento, suspeita e falta de autoavaliação. Benchmark Release C++ atualização + predição, N=8, T=16, 48 âncoras: média 511,78 µs/p99 677,59 µs; zero `new`/`malloc`/`calloc`/`realloc` detectados no laço instrumentado Linux, não é limite de pior caso ou auditoria exaustiva.
@@ -116,3 +116,42 @@ Fonte de checkpoints; critérios completos e ordem definidos na solicitação do
 - **Disjuntor:** três tentativas sem demonstrar ganho no cenário com evidência física: adição direta e coluna curta sem prova de âncora, mistura suave com coluna de 1,2 m e horizonte 0,2 s, e exploração com horizonte 0,5 s. Não ocultar resultados nem fazer uma quarta tentativa neste turno; a comparação completa, hipóteses e fixtures reprodutíveis estão em `docs/spectral-rbf-field.md` e `build/path-a-*` (ignorados). Os experimentos de 0,7 e 1,2 m são identificados, não misturados.
 - **Validação:** Release CTest 7/7, pytest 216/216, Ruff seleção de corretude e comparação do núcleo de peeling com `0b198be` passaram. Paridade NumPy e teste de limites incluídos; zero alocações instrumentadas nos loops C++ testados, inclusive peeling ativo. Latência N=8/T=16/48: média 464,359 µs, p99 493,558 µs; não inclui Python/rede e não é pior caso.
 - **Próximo item:** investigar fisicamente a predição espacial e componentes que induzem transferência negativa, com teste pareado sem verdade e sem afrouxar limites; repetir os gates antes de marcar T03/T04 `[x]`. A instrução de avançar T05–T10 era condicional a esses dois fechamentos, portanto não foram avançados neste turno. T11 continua manual; T12 não foi iniciado. CI remoto não foi executado para estas alterações.
+
+### Decisão de aceite v0.1 e retomada
+
+- O usuário aceitou explicitamente T03/T04 como encerrados para v0.1 nos resultados do commit `6f06040`, alterando o escopo de aceite anterior; isso **não** comprova os antigos critérios de ganho de lookahead ou zero transferência negativa Z em todos os cenários. As medidas reais, inclusive piora do horizonte 0,2 s e 8/15 regressões de altitude sob ataque invertido, permanecem em `docs/spectral-rbf-field.md` como limitações e pesquisa v2. Sem promessa de segurança de voo ou bizantina universal.
+- A seguir T05–T10 em ordem, sem relaxar testes/disjuntores. T11 permanece portão manual; T12 não iniciou nesta branch. CI remoto da versão `6f06040` falhou antes de iniciar por bloqueio de cobrança.
+
+### T05 — schema de replay
+
+- Schema 1.0 validado; observer reexecuta o cenário e compara todas as métricas, com verdade separada e coleta desligável. Grade RBF/âncoras são da visão LODO do receptor 0; no modo robusto e antes da disponibilidade do filtro podem estar vazias. Dados simulados, chaves públicas, não garantia de segurança. Fixture híbrida requer 300 passos: em 180, a primeira seed ainda não admitia âncoras.
+- Release local: CTest 7/7 e pytest 219/219, inclusive demo híbrida, valores finitos, dimensões, redaction de eixos e modo sem replay.
+
+### T06 — viewer offline
+
+- WebGL2 3D com órbita/zoom, reprodução e seleção de quadro, drones/saúde, grade real e RBF/erro, âncoras, mensagens aceitas e HUD. JSON inline escapado e importação local; único buffer WebGL criado fora do render. Erro exibido somente quando os três eixos foram usados; sem dados não há indicação fictícia de erro zero.
+- `node --check`, teste de escaping/offline/reuso, pytest 220/220 e CTest 7/7 passaram. Não havia navegador Chromium disponível: visualização em browser/file:// não foi verificada nesta máquina.
+
+### T07 — lint e auditoria estática
+
+- `ruff check .` completo passou, sem suprimir regras; imports ordenados e alterações mecânicas verificadas pela suíte. Auditoria textual de TODO/FIXME/NotImplementedError/stub/mock nos caminhos principais não encontrou ocorrências; componentes históricos vertical, telemetria e benchmarks continuam usados por CLI/testes e documentados. Isso não é prova automática de ausência de todo código morto.
+- pytest 220/220, CTest 7/7 e `git diff --check` passaram.
+
+### T08 — C++ warnings e sanitizers
+
+- GCC 12.2 Debug C++20 com `-Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer`: compilação sem warnings e CTest 7/7 com detecção de leaks, sem relatório sanitizador. Paridade e zero heap permanecem cobertos pelos testes existentes; não é prova de todos os caminhos ou WCET. `pytest` Release 220/220.
+
+### T09 — segurança e fronteiras
+
+- HMAC-SHA256 usa `compare_digest`, agora instrumentado em teste; testes existentes cobrem corrupção byte a byte, CRC recalculado, chaves erradas, sequência/replay, quadros híbridos inválidos e fronteiras de observação/LODO. Mutação do snapshot de verdade, grade, âncoras, drones e links não alterou as métricas do pipeline híbrido. Chaves de demonstração são públicas; proteção de replay em memória não sobrevive a reinício. Não é prova de segurança bizantina ou de voo.
+- pytest 221/221 e CTest 7/7 locais.
+
+### T10 — CI local, higiene e documentação
+
+- README atualizado para schema, replay offline, significado de LODO e limites. Builds, caches e demos são ignorados; nenhuma biblioteca/binário ou dataset gerado consta entre arquivos rastreados. `git diff --check` passou.
+- Todos os comandos dos dois jobs em `.github/workflows/ci.yml` foram executados localmente (instalação editável, wheel, lint CI, build Release, CTest, pytest, benchmarks, demo e telemetria); passaram. Adicionalmente `ruff check .` passou. CI local não substitui execução remota.
+
+### T11 — portão manual / prontidão real
+
+- T05–T10 concluídos localmente, com ressalva: nenhum navegador Chromium disponível para teste visual real do HTML/file://; sintaxe JS e testes estruturais passaram. O escopo aceito de T03/T04 preserva limitações de lookahead, altitude sob ataque, amostras pequenas e ausência de garantias.
+- **PR #1 ainda não está pronto para merge/tag:** CI remoto anterior bloqueado por cobrança; é necessário CI remoto verde e avaliação humana, incluindo inspeção visual do replay em navegador. Não fazer merge, tag ou T12 automaticamente; esta sessão não pode mudar de branch.

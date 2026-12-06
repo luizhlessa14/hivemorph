@@ -6,8 +6,16 @@ import zlib
 import pytest
 
 from hive.consensus import HiveNode, QuantizedPacket, quantize_latent
-from hive.protocol import (MAX_FRAME_BYTES, MAX_SEQUENCE, Message, PeerInbox,
-                           ProtocolError, SYNTHETIC_VECTOR_SCHEMA, decode, encode)
+from hive.protocol import (
+    MAX_FRAME_BYTES,
+    MAX_SEQUENCE,
+    SYNTHETIC_VECTOR_SCHEMA,
+    Message,
+    PeerInbox,
+    ProtocolError,
+    decode,
+    encode,
+)
 from sim.run_benchmark import run_simulation
 
 
@@ -97,7 +105,7 @@ def test_inbox_filters_and_commits_sequence_only_on_success():
 
 
 def test_simulated_loss_delay_are_deterministic_and_have_expected_boundaries():
-    options = dict(scenario="rotor_degradation", num_agents=5, steps=25, seed=8)
+    options = {"scenario": "rotor_degradation", "num_agents": 5, "steps": 25, "seed": 8}
     solo = run_simulation(**options, use_hive=False)
     assert run_simulation(**options, use_hive=True, packet_loss=1.0) == solo
     assert run_simulation(**options, use_hive=True, delay_steps=25) == solo
@@ -110,7 +118,7 @@ def test_simulated_loss_delay_are_deterministic_and_have_expected_boundaries():
 
 def test_ring_topology_for_one_and_two_nodes():
     for count in (1, 2):
-        kwargs = dict(scenario="wind_shear", num_agents=count, steps=12, use_hive=True, seed=4)
+        kwargs = {"scenario": "wind_shear", "num_agents": count, "steps": 12, "use_hive": True, "seed": 4}
         assert run_simulation(**kwargs, topology="ring") == run_simulation(**kwargs, topology="full")
     with pytest.raises(ValueError):
         run_simulation("wind_shear", 5, 12, True, topology="unknown")

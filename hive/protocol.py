@@ -5,13 +5,13 @@ tracking is in-memory and resets on restart. Never use for aircraft control.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-import re
 import math
+import re
 import struct
 import zlib
+from dataclasses import dataclass
 
-from hive.consensus import HiveNode, MAX_ABS_VALUE, QuantizedPacket, dequantize_latent
+from hive.consensus import MAX_ABS_VALUE, HiveNode, QuantizedPacket, dequantize_latent
 from hive.policy import SelectivePolicy
 
 MAGIC = b"HVMP"

@@ -223,6 +223,16 @@ int hm_hybrid_predict_v2(const hm_hybrid* f, size_t owner, const double* p, size
     std::copy(result.recent_validated_axis.begin(),result.recent_validated_axis.end(),out->recent_validated_axis);
     out->active=f->value.size(); return HM_UPDATED;
 }
+int hm_hybrid_anchor(const hm_hybrid* f, size_t index, hm_hybrid_anchor_view* out) {
+    if (!f || !out) return HM_ERROR;
+    hivemorph::RbfAnchorView view{};
+    if (!f->value.anchor(index,view)) return HM_INVALID_SAMPLE;
+    *out={}; out->owner=view.owner; out->timestamp=view.timestamp; out->gamma=view.gamma;
+    std::copy(view.position.begin(),view.position.end(),out->position);
+    std::copy(view.residual.begin(),view.residual.end(),out->residual);
+    for (size_t a=0;a<3;++a) out->valid_axis[a]=view.valid_axis[a];
+    return HM_UPDATED;
+}
 void hm_hybrid_destroy(hm_hybrid* f) { delete f; }
 int hm_hybrid_reset(hm_hybrid* f) { if (!f) return HM_ERROR; f->value.reset(); return 0; }
 int hm_hybrid_update(hm_hybrid* f, const double* p, size_t np, const double* r, size_t nr,

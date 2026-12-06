@@ -1,11 +1,12 @@
 """Explicitly loaded ctypes binding to the C++ core C ABI."""
 from __future__ import annotations
+
 import ctypes
-from dataclasses import dataclass
 import math
 import os
-from pathlib import Path
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True)
@@ -383,6 +384,12 @@ class HybridUpdate:
     local_fault: tuple
 
 
+class _HybridAnchor(ctypes.Structure):
+    _fields_ = [('owner', ctypes.c_size_t), ('position', ctypes.c_double*3),
+                ('residual', ctypes.c_double*3), ('timestamp', ctypes.c_double), ('gamma', ctypes.c_double),
+                ('valid_axis', ctypes.c_ubyte*3)]
+
+
 class _HybridPrediction(ctypes.Structure):
     _fields_ = [('mean', ctypes.c_double*3), ('variance', ctypes.c_double*3),
                 ('used_axis', ctypes.c_size_t*3), ('active', ctypes.c_size_t),
@@ -431,6 +438,8 @@ class SpatialRbfFilter:
         self._lib.hm_hybrid_predict.argtypes = [ctypes.c_void_p, ctypes.c_size_t, dp, ctypes.c_size_t,
                                                 ctypes.c_double, ctypes.POINTER(_RbfOutput)]
         self._lib.hm_hybrid_predict.restype = ctypes.c_int
+        self._lib.hm_hybrid_anchor.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.POINTER(_HybridAnchor)]
+        self._lib.hm_hybrid_anchor.restype = ctypes.c_int
         self.masked = masked
         create = self._lib.hm_hybrid_create
         if masked:
@@ -487,6 +496,16 @@ class SpatialRbfFilter:
                                        3, timestamp, ctypes.byref(out)) != 1:
             raise ValueError('invalid hybrid query')
         return RbfPrediction(tuple(out.mean), tuple(out.variance), out.used, out.active)
+
+    def anchor(self, index):
+        if type(index) is not int or not 0 <= index < 48:
+            raise ValueError('invalid anchor index')
+        out = _HybridAnchor()
+        if self._lib.hm_hybrid_anchor(self._require(), index, ctypes.byref(out)) != 1:
+            raise ValueError('anchor not present')
+        return {'owner': out.owner, 'position_m': list(out.position), 'timestamp_s': out.timestamp,
+                'residual_m_s2': [out.residual[i] if out.valid_axis[i] else None for i in range(3)],
+                'gamma': out.gamma, 'valid_axis': [bool(x) for x in out.valid_axis]}
 
     def reset(self):
         self._lib.hm_hybrid_reset(self._require())

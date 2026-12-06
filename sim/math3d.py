@@ -1,5 +1,6 @@
 """Small vector/quaternion helpers for the experimental rigid-body simulator."""
 from __future__ import annotations
+
 import math
 
 

@@ -5,9 +5,9 @@ peers receive the field object; it is sampled only by the plant and scoring.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
 import random
+from dataclasses import dataclass
 
 
 def _vector(values, label):

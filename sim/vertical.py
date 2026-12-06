@@ -1,9 +1,9 @@
 """Vertical-only quadrotor research model. Never use this controller for flight."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import math
 import random
+from dataclasses import dataclass, field
 
 from models.residual import ResidualMLP
 

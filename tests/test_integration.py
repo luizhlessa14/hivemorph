@@ -89,7 +89,7 @@ def test_environment_only_schema_and_authenticated_isolation():
 
 
 def test_paired_no_delivery_equals_solo_and_native_receives_telemetry(core_library):
-    args = dict(seed=0,library=core_library,agents=3,steps=120,loss=1.0,max_delay=12)
+    args = {'seed': 0,'library': core_library,'agents': 3,'steps': 120,'loss': 1.0,'max_delay': 12}
     solo = simulate(**args,use_hive=False)
     hive = simulate(**args,use_hive=True)
     assert solo.wind_rmse_m_s2 == hive.wind_rmse_m_s2
@@ -102,7 +102,7 @@ def test_paired_no_delivery_equals_solo_and_native_receives_telemetry(core_libra
 
 
 def test_reordering_and_loss_counters(core_library):
-    opts = dict(seed=2,library=core_library,agents=4,steps=160,loss=.2,max_delay=12,send_interval=5)
+    opts = {'seed': 2,'library': core_library,'agents': 4,'steps': 160,'loss': .2,'max_delay': 12,'send_interval': 5}
     a = simulate(**opts,use_hive=True)
     assert a == simulate(**opts,use_hive=True)
     assert a.messages_sent == a.messages_lost + a.messages_delivered + a.messages_in_flight
@@ -113,7 +113,7 @@ def test_reordering_and_loss_counters(core_library):
 
 
 def test_pipeline_benchmark_and_cli(core_library):
-    options = dict(seeds=[0,1],library=core_library,agents=2,steps=120)
+    options = {'seeds': [0,1],'library': core_library,'agents': 2,'steps': 120}
     report = evaluate(**options)
     assert report == evaluate(**options)
     assert len(report['runs']) == 2
@@ -140,10 +140,10 @@ def test_core_time_step_boundaries_and_local_extremes(core_library):
 
 @pytest.mark.parametrize("rotor", range(4))
 def test_integrated_baseline_healthy_vs_single_rotor_fault(core_library, rotor):
-    options = dict(seed=11, library=core_library, agents=1, steps=180, use_hive=False,
-                   adaptive=False, gyro_noise=0.0, accel_noise=0.0,
-                   gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.), fault_rotor=rotor,
-                   position_noise=0., velocity_noise=0., attitude_noise=0., motor_noise=0.)
+    options = {'seed': 11, 'library': core_library, 'agents': 1, 'steps': 180, 'use_hive': False,
+                   'adaptive': False, 'gyro_noise': 0.0, 'accel_noise': 0.0,
+                   'gyro_bias': (0., 0., 0.), 'accel_bias': (0., 0., 0.), 'fault_rotor': rotor,
+                   'position_noise': 0., 'velocity_noise': 0., 'attitude_noise': 0., 'motor_noise': 0.}
     healthy = simulate(**options, scenario="healthy")
     fault = simulate(**options, scenario="rotor", fault_efficiency=0.6)
     assert healthy.altitude_rmse_m == pytest.approx(0, abs=1e-9)
@@ -161,16 +161,16 @@ def test_integrated_baseline_healthy_vs_single_rotor_fault(core_library, rotor):
 
 
 def test_scenarios_and_injection_parameters_are_reproducible(core_library):
-    options = dict(seed=17, library=core_library, agents=2, steps=120, use_hive=False,
-                   scenario="rotor_wind", fault_agent=1, fault_rotor=2, fault_efficiency=0.4,
-                   wind_force=(0.2, -0.3, -0.5), gyro_noise=0.002, accel_noise=0.03)
+    options = {'seed': 17, 'library': core_library, 'agents': 2, 'steps': 120, 'use_hive': False,
+                   'scenario': "rotor_wind", 'fault_agent': 1, 'fault_rotor': 2, 'fault_efficiency': 0.4,
+                   'wind_force': (0.2, -0.3, -0.5), 'gyro_noise': 0.002, 'accel_noise': 0.03}
     result = simulate(**options)
     assert result == simulate(**options)
     assert result.final_true_health == ((1., 1., 1., 1.), (1., 1., .4, 1.))
-    bad = [dict(scenario="bad"), dict(fault_agent=2), dict(fault_rotor=4),
-           dict(fault_efficiency=float("nan")), dict(wind_force=(0., 0.)),
-           dict(gyro_noise=-1), dict(accel_bias=(0., 0., float("nan"))),
-           dict(use_hive=True, adaptive=False)]
+    bad = [{'scenario': "bad"}, {'fault_agent': 2}, {'fault_rotor': 4},
+           {'fault_efficiency': float("nan")}, {'wind_force': (0., 0.)},
+           {'gyro_noise': -1}, {'accel_bias': (0., 0., float("nan"))},
+           {'use_hive': True, 'adaptive': False}]
     for change in bad:
         with pytest.raises(ValueError):
             simulate(**(options | change))
@@ -205,8 +205,8 @@ def test_stage_one_cli_records_true_scenario_and_vehicle(core_library):
 
 
 def test_integrated_world_wind_changes_flight_and_native_telemetry(core_library):
-    options = dict(seed=5, library=core_library, agents=1, steps=150, use_hive=False, adaptive=False,
-                   gyro_noise=0., accel_noise=0., gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.))
+    options = {'seed': 5, 'library': core_library, 'agents': 1, 'steps': 150, 'use_hive': False, 'adaptive': False,
+                   'gyro_noise': 0., 'accel_noise': 0., 'gyro_bias': (0., 0., 0.), 'accel_bias': (0., 0., 0.)}
     healthy = simulate(**options, scenario="healthy")
     wind = simulate(**options, scenario="wind", wind_force=(1., -0.5, -0.3))
     assert healthy.wind_rmse_m_s2 == 0
@@ -286,9 +286,10 @@ def test_recovery_failure_metrics_and_regressions_are_visible(core_library):
 
 def test_horizontal_position_cascade_yaw_and_tilt_saturation():
     from dataclasses import replace
+
+    from sim.math3d import rotate
     from sim.quad3d import QuadParams, hover_state
     from sim.quad3d_control import desired_horizontal_attitude
-    from sim.math3d import rotate
     p = QuadParams()
     state = replace(hover_state(p), position_m=(1., 0., 1.))
     roll, pitch = desired_horizontal_attitude(state)
@@ -382,8 +383,8 @@ def test_integrated_components_see_observations_not_wind_or_rotor_truth(core_lib
 
 
 def test_vertical_gate_does_not_encode_masked_value():
-    from hive.wind import ROBUST_WIND_SCHEMA, encode_masked_wind
     from hive.consensus import dequantize_latent
+    from hive.wind import ROBUST_WIND_SCHEMA, encode_masked_wind
     key = bytes(range(32))
     frame = encode_masked_wind('peer', 1, (.4, -.1, -3.5), .8,
                                key=key, axis_valid=(True, True, False))
@@ -432,11 +433,12 @@ def test_paired_horizontal_recovery_and_nominal_fallback(core_library):
 
 def test_navigation_observations_are_noisy_deterministic_and_bounded():
     import random
+
     from sim.quad3d import QuadParams, hover_state
     from sim.run_integrated import sample_navigation
     p = QuadParams()
     state = hover_state(p)
-    noise = dict(position_noise=.002, velocity_noise=.002, attitude_noise=.0002, motor_noise=.0002)
+    noise = {'position_noise': .002, 'velocity_noise': .002, 'attitude_noise': .0002, 'motor_noise': .0002}
     obs, motors = sample_navigation(state, random.Random(7), **noise)
     assert (obs, motors) == sample_navigation(state, random.Random(7), **noise)
     assert obs.position_m != state.position_m

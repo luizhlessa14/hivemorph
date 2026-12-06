@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 from sim.run_integrated import evaluate, simulate
-from viz.export_html import export_html
 from telemetry.imu_log import convert, replay_core, write_converted
 from telemetry.synthetic_imu import generate
+from viz.export_html import export_html
+from viz.schema import validate_trace
 
 
 def run(output: Path, *, library=None, seeds=2, agents=4, steps=300, include_hybrid=False, replay_enabled=True):
@@ -68,8 +69,8 @@ def run(output: Path, *, library=None, seeds=2, agents=4, steps=300, include_hyb
             for name, options in configurations.items()}
     if replay_enabled:
         frames = []
-        options = dict(seed=seed_list[0], use_hive=True, library=library, agents=agents, steps=steps,
-                       visualization_sink=frames.append)
+        options = {"seed": seed_list[0], "use_hive": True, "library": library, "agents": agents, "steps": steps,
+                       "visualization_sink": frames.append}
         if include_hybrid:
             options.update(scenario="wind", environment="shear", aggregation="hybrid", spectral_window=8)
             expected = report["hybrid_scenarios"]["shear"]["runs"][0]["hybrid"]
@@ -78,9 +79,11 @@ def run(output: Path, *, library=None, seeds=2, agents=4, steps=300, include_hyb
         actual = asdict(simulate(**options))
         if actual != expected:
             raise RuntimeError("visualization recording changed simulation metrics")
-        # This is deliberately not called schema 1.0: field grids, anchor
-        # coordinates and authenticated edges are not exported yet.
-        report["replay_trace"] = {"format": "experimental-positions-0", "frames": frames}
+        report["replay_schema_version"] = "1.0"
+        report["replay_trace"] = {"format": "hivemorph-replay", "schema_version": "1.0",
+                                  "sample_period_s": .04, "source": "hybrid" if include_hybrid else "robust",
+                                  "frames": frames}
+        validate_trace(report["replay_trace"])
         export_html(report["replay_trace"], output / "replay.html")
     (output / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = ["# HiveMorph integrated MVP demo", "", report["warning"], "",
@@ -101,14 +104,14 @@ def run(output: Path, *, library=None, seeds=2, agents=4, steps=300, include_hyb
     for scenario, result in report["scenarios"].items():
         lines.append(f"| {scenario} | {sum(r['spectral']['spectral_windows'] for r in result['runs'])} | "
                      f"{sum(r['spectral']['spectral_ready'] for r in result['runs'])} |")
-    lines.extend(["", f"Telemetry: {quality['rows_read']} rows; {len(sessions)} independent sessions; "
-                  f"{sum(item['invalid'] for item in replay.values())} invalid native updates.",
+    lines.extend(["", (f"Telemetry: {quality['rows_read']} rows; {len(sessions)} independent sessions; "
+                  f"{sum(item['invalid'] for item in replay.values())} invalid native updates."),
                   f"Train sessions: {', '.join(train_ids)}; holdout: {', '.join(holdout_ids)}.",
                   "No cross-session model training or holdout performance claim is made.", "",
                   "Attack rows score honest drones only; f denotes the configured sender count, not a proven breakdown point.",
                   "Paired regressions, packet counts, complete spectral columns and quarantine flags are in report.json.",
-                  "Recovery and failure use illustrative envelopes; see docs/integrated-pipeline.md. "
-                  "No guarantee of safety or absence of negative transfer; native state is diagnostic."])
+                  ("Recovery and failure use illustrative envelopes; see docs/integrated-pipeline.md. "
+                  "No guarantee of safety or absence of negative transfer; native state is diagnostic.")])
     if include_hybrid:
         lines.extend(["", "## Experimental hybrid: partial scenarios", "",
                       "Gust is not a scout/follower column; no isolated-scout attack is simulated.", "",

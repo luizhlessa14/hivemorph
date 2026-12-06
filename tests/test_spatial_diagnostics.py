@@ -24,10 +24,10 @@ def test_spatial_numpy_parity_and_isolated_scout(core_library):
 
 
 def test_rejects_invalid_samples(core_library):
-    for kwargs in [dict(positions=[(0, 0, 0)], mode=[0], innovation=[0]),
-                   dict(positions=[(float('nan'), 0, 0)], mode=[1], innovation=[0]),
-                   dict(positions=[(0, 0, 0)], mode=[1], innovation=[]),
-                   dict(positions=[(0, 0, 0)], mode=[1], innovation=[0], min_degree=0)]:
+    for kwargs in [{'positions': [(0, 0, 0)], 'mode': [0], 'innovation': [0]},
+                   {'positions': [(float('nan'), 0, 0)], 'mode': [1], 'innovation': [0]},
+                   {'positions': [(0, 0, 0)], 'mode': [1], 'innovation': []},
+                   {'positions': [(0, 0, 0)], 'mode': [1], 'innovation': [0], 'min_degree': 0}]:
         options = {'length': 1, 'radius': 2, 'min_degree': .1, 'library': core_library}
         options.update(kwargs)
         with pytest.raises(ValueError):

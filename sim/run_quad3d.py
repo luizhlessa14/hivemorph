@@ -1,11 +1,12 @@
 """Paired 3D quadrotor research benchmark. Not a flight controller."""
 from __future__ import annotations
+
 import argparse
-from dataclasses import asdict, dataclass
 import json
 import math
 import random
 import statistics
+from dataclasses import asdict, dataclass
 
 from sim.math3d import rotate
 from sim.quad3d import QuadParams, hover_state, step
@@ -141,11 +142,11 @@ def evaluate(seeds, scenarios=tuple(SCENARIOS), duration=8., dt=0.01, fault_roto
         if fault_efficiency_override is not None and fault_health < 1:
             fault_health = fault_efficiency_override
         for seed in seeds:
-            options = dict(scenario=scenario, seed=seed, duration=duration, dt=dt,
-                           fault_rotor=fault_rotor, wind_override=wind_override,
-                           fault_efficiency_override=fault_efficiency_override,
-                           gyro_noise=gyro_noise, accel_noise=accel_noise,
-                           gyro_bias=gyro_bias, accel_bias=accel_bias)
+            options = {"scenario": scenario, "seed": seed, "duration": duration, "dt": dt,
+                           "fault_rotor": fault_rotor, "wind_override": wind_override,
+                           "fault_efficiency_override": fault_efficiency_override,
+                           "gyro_noise": gyro_noise, "accel_noise": accel_noise,
+                           "gyro_bias": gyro_bias, "accel_bias": accel_bias}
             runs.append({"seed": seed, "baseline": asdict(simulate(**options, adaptive=False)),
                          "adaptive": asdict(simulate(**options, adaptive=True))})
         summary = {}

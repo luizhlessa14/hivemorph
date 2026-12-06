@@ -1,9 +1,9 @@
 """Build the native C ABI once for integration tests when no library is supplied."""
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 

@@ -1,24 +1,37 @@
 """Integrated 3D/C++/authenticated-hive research benchmark. Never use for flight."""
 from __future__ import annotations
+
 import argparse
-from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import math
-from pathlib import Path
 import random
 import statistics
-from contextlib import ExitStack, closing as _closing
+from contextlib import ExitStack
+from contextlib import closing as _closing
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 
 from core.binding import CoreModel, MixerProjector
+from hive.auth import verify_authenticated
 from hive.consensus import HiveNode
-from hive.wind import (HybridWindInbox, RobustWindInbox, SpectralWindInbox, encode_hybrid_sample,
-                       encode_masked_wind, encode_spectral_residual)
 from hive.protocol import ProtocolError
+from hive.wind import (
+    HybridWindInbox,
+    RobustWindInbox,
+    SpectralWindInbox,
+    encode_hybrid_sample,
+    encode_masked_wind,
+    encode_spectral_residual,
+)
 from sim.math3d import integrate_quaternion, rotate
 from sim.quad3d import QuadParams, hover_state, step
+from sim.quad3d_control import (
+    KinematicMeasurement,
+    ResidualEstimator3D,
+    baseline_control,
+)
 from sim.wind_field import WindField
-from sim.quad3d_control import KinematicMeasurement, ResidualEstimator3D, baseline_control
 
 
 def sample_navigation(state, rng, *, position_noise, velocity_noise, attitude_noise, motor_noise):
@@ -185,11 +198,12 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     hybrid_samples = [None] * agents
     hybrid_projector = MixerProjector(library) if use_hive and aggregation == "hybrid" else None
     gyro = [tuple(gyro_bias[j] + nav_sensors[i].gauss(0, gyro_noise) for j in range(3)) for i in range(agents)]
-    noise_options = dict(position_noise=position_noise, velocity_noise=velocity_noise,
-                         attitude_noise=attitude_noise, motor_noise=motor_noise)
+    noise_options = {"position_noise": position_noise, "velocity_noise": velocity_noise,
+                         "attitude_noise": attitude_noise, "motor_noise": motor_noise}
     measurements = [sample_navigation(state, nav_sensors[i], **noise_options) for i, state in enumerate(states)]
     core_ready = [False] * agents
     pending: dict[int, list[tuple[int, bytes]]] = {}
+    observed_edges = []  # Only populated when an outbound visualization observer is enabled.
     sent = lost = delivered = accepted = stale = invalid = masked_z = core_updates = core_invalid = 0
     squared_wind = squared_alt = squared_trajectory = squared_health = squared_tilt = 0.0
     saturated_count = count = 0
@@ -373,6 +387,10 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                         continue
                     if target_inbox.receive(frame, now=tick):
                         accepted += 1
+                        if visualization_sink is not None:
+                            message, _ = verify_authenticated(frame, keys=keys)
+                            observed_edges.append({'sender': message.packet.sender_id, 'recipient': ids[recipient],
+                                                   'sequence': message.sequence, 'received_time_s': tick*dt})
                     else:
                         stale += 1
                 except ProtocolError:
@@ -388,11 +406,32 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
             # Outbound-only observer. Ground truth is isolated in the visualization
             # namespace and is never passed back into the control/fusion pipeline.
             if visualization_sink is not None and tick % max(1, round(.04/dt)) == 0:
+                # Predictions and accepted anchor copies use observed data only.
+                # Ground truth is evaluated separately, exclusively for the viewer.
+                grid_positions = [(float(x), float(y), 1.) for x in (-2, 0, 2) for y in (-2, 0, 2)]
+                viewer_inbox = hybrid_inboxes[0]
+                anchors = []
+                field_grid = []
+                if viewer_inbox is not None and viewer_inbox.last_result is not None:
+                    anchors = [viewer_inbox.filter.anchor(i) for i in range(viewer_inbox.last_result.anchors)]
+                    for point in grid_positions:
+                        prediction = viewer_inbox.filter.predict(viewer_inbox.index, point, tick*dt)
+                        field_grid.append({'position_m': list(point), 'acceleration_m_s2': list(prediction.mean),
+                                           'variance': list(prediction.variance), 'used_axis': list(prediction.used_axis)})
+                real_grid = [{'position_m': list(point), 'acceleration_m_s2': [v/p.mass_kg for v in (
+                    environment_field.force(point, (tick-100)*dt) if event and
+                    scenario in ("wind", "rotor_wind", "heterogeneous") else (0.,0.,0.))]}
+                    for point in grid_positions]
                 visualization_sink({
                     "time_s": tick*dt,
+                    "drones": [{'id': ids[i], 'position_m': list(measurements[i][0].position_m),
+                                'quaternion': list(measurements[i][0].quaternion),
+                                'estimated_rotor_efficiency': list(estimators[i].efficiency())} for i in range(agents)],
+                    "anchors": anchors, "rbf_grid": field_grid, "authenticated_edges": list(observed_edges),
                     "measured_positions_m": [list(m[0].position_m) for m in measurements],
                     "planned_targets_xy": [list(v) for v in target_xy],
-                    "visualization_ground_truth": {"positions_m": [list(s.position_m) for s in states]},
+                    "visualization_ground_truth": {"positions_m": [list(s.position_m) for s in states],
+                                                   "wind_grid": real_grid},
                     "hybrid_diagnostics": [None if x is None or x.last_result is None else {
                         "largest": list(x.last_result.largest), "critical": list(x.last_result.critical),
                         "effective": list(x.last_result.effective), "anchors": x.last_result.anchors,
@@ -404,6 +443,7 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                         "dirichlet": [list(a) for a in x.last_result.dirichlet],
                     } for x in hybrid_inboxes],
                 })
+                observed_edges.clear()
         active_inboxes = [x for x in (inboxes if aggregation == "robust" else (hybrid_inboxes if aggregation == "hybrid" else spectral_inboxes)) if x is not None]
         spectral_windows = sum(x.updates for x in spectral_inboxes if x is not None)
         spectral_ready = sum(x.ready for x in spectral_inboxes if x is not None)
@@ -450,14 +490,14 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
         raise ValueError("evaluation budget exceeded")
     runs = []
     for seed in seeds:
-        options = dict(seed=seed, library=library, agents=agents, steps=steps, dt=dt, loss=loss,
-                       max_delay=max_delay, send_interval=send_interval, scenario=scenario,
-                       fault_agent=fault_agent, fault_rotor=fault_rotor, fault_efficiency=fault_efficiency,
-                       wind_force=wind_force, gyro_noise=gyro_noise, accel_noise=accel_noise,
-                       gyro_bias=gyro_bias, accel_bias=accel_bias, max_tilt_deg=max_tilt_deg,
-                       position_noise=position_noise, velocity_noise=velocity_noise,
-                       attitude_noise=attitude_noise, motor_noise=motor_noise,
-                       attack_count=attack_count, attack_type=attack_type, spectral_window=spectral_window, environment=environment)
+        options = {"seed": seed, "library": library, "agents": agents, "steps": steps, "dt": dt, "loss": loss,
+                       "max_delay": max_delay, "send_interval": send_interval, "scenario": scenario,
+                       "fault_agent": fault_agent, "fault_rotor": fault_rotor, "fault_efficiency": fault_efficiency,
+                       "wind_force": wind_force, "gyro_noise": gyro_noise, "accel_noise": accel_noise,
+                       "gyro_bias": gyro_bias, "accel_bias": accel_bias, "max_tilt_deg": max_tilt_deg,
+                       "position_noise": position_noise, "velocity_noise": velocity_noise,
+                       "attitude_noise": attitude_noise, "motor_noise": motor_noise,
+                       "attack_count": attack_count, "attack_type": attack_type, "spectral_window": spectral_window, "environment": environment}
         runs.append({"seed": seed, "baseline": asdict(simulate(**options, use_hive=False, adaptive=False)),
                      "solo": asdict(simulate(**options, use_hive=False)),
                      "hive": asdict(simulate(**options, use_hive=True))})

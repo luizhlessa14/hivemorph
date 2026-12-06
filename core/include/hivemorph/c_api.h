@@ -115,6 +115,13 @@ typedef struct hm_hybrid_prediction_v2 {
 HM_API int hm_hybrid_predict_v2(const hm_hybrid* filter, size_t excluded_owner,
                                  const double* position, size_t position_count,
                                  double timestamp, hm_hybrid_prediction_v2* output);
+typedef struct hm_hybrid_anchor_view {
+    size_t owner;
+    double position[3], residual[3], timestamp, gamma;
+    unsigned char valid_axis[3];
+} hm_hybrid_anchor_view;
+/* Read-only snapshot of one accepted field anchor, invalid residual axes redacted. */
+HM_API int hm_hybrid_anchor(const hm_hybrid* filter, size_t index, hm_hybrid_anchor_view* output);
 HM_API void hm_hybrid_destroy(hm_hybrid* filter);
 HM_API int hm_hybrid_reset(hm_hybrid* filter);
 /* node-major xyz; fault flags are local observed hypotheses (0 or 1).

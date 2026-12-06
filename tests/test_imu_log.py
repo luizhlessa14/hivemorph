@@ -6,10 +6,17 @@ import sys
 
 import pytest
 
-from sim.math3d import unrotate
-from telemetry.imu_log import GRAVITY, RAW_FIELDS, UNITS, QualityError, convert, replay_core
-from telemetry.synthetic_imu import generate
 from scripts.run_mvp_demo import run
+from sim.math3d import unrotate
+from telemetry.imu_log import (
+    GRAVITY,
+    RAW_FIELDS,
+    UNITS,
+    QualityError,
+    convert,
+    replay_core,
+)
+from telemetry.synthetic_imu import generate
 
 
 def raw_row(session="flight-a", timestamp=0.0, q=(1., 0., 0., 0.), accel=(0., 0., GRAVITY)):
@@ -71,12 +78,12 @@ def test_cli_quality_on_invalid_and_input_is_untouched(tmp_path):
     write_log(path, [raw_row(), raw_row(timestamp=3)])
     original = path.read_bytes()
     result = subprocess.run([sys.executable, '-m', 'telemetry.imu_log', str(path), str(out),
-                             '--quality', str(quality)], capture_output=True, text=True)
+                             '--quality', str(quality)], capture_output=True, check=False, text=True)
     assert result.returncode != 0 and not out.exists()
     assert json.loads(quality.read_text())['errors_by_kind']['gap'] == 1
     assert path.read_bytes() == original
     result = subprocess.run([sys.executable, '-m', 'telemetry.imu_log', str(path), str(path),
-                             '--quality', str(quality)], capture_output=True)
+                             '--quality', str(quality)], capture_output=True, check=False)
     assert result.returncode != 0 and path.read_bytes() == original
 
 
@@ -141,8 +148,8 @@ def test_custom_gap_and_successful_conversion_cli(tmp_path):
     path, out, quality = (tmp_path / n for n in ('raw.csv', 'world.csv', 'quality.json'))
     write_log(path, [raw_row(timestamp=0), raw_row(timestamp=.2)])
     result = subprocess.run([sys.executable, '-m', 'telemetry.imu_log', str(path), str(out),
-                             '--quality', str(quality), '--max-gap', '.1'], capture_output=True)
+                             '--quality', str(quality), '--max-gap', '.1'], capture_output=True, check=False)
     assert result.returncode != 0 and json.loads(quality.read_text())['errors_by_kind']['gap'] == 1
     result = subprocess.run([sys.executable, '-m', 'telemetry.imu_log', str(path), str(out),
-                             '--quality', str(quality), '--max-gap', '.2'], capture_output=True)
+                             '--quality', str(quality), '--max-gap', '.2'], capture_output=True, check=False)
     assert result.returncode == 0 and out.exists() and json.loads(quality.read_text())['accepted']

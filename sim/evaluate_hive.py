@@ -30,10 +30,10 @@ def evaluate(*, seeds: list[int], scenario: str = "rotor_degradation", agents: i
     for population in populations:
         runs = []
         for seed in seeds:
-            options = dict(scenario=scenario, num_agents=agents, steps=steps, seed=seed,
-                           population=population, topology=topology, packet_loss=packet_loss,
-                           delay_steps=delay_steps, authenticated=authenticated,
-                           min_local_updates=min_local_updates, max_peer_rmse=max_peer_rmse)
+            options = {"scenario": scenario, "num_agents": agents, "steps": steps, "seed": seed,
+                           "population": population, "topology": topology, "packet_loss": packet_loss,
+                           "delay_steps": delay_steps, "authenticated": authenticated,
+                           "min_local_updates": min_local_updates, "max_peer_rmse": max_peer_rmse}
             solo = run_simulation(**options, use_hive=False)
             always = run_simulation(**options, use_hive=True)
             selective = run_simulation(**options, use_hive=True, selective=True)

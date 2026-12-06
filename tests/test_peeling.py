@@ -1,5 +1,6 @@
 """Independent NumPy reference for bounded peeling; not a security proof."""
 import ctypes
+
 import numpy as np
 import pytest
 
@@ -138,10 +139,11 @@ def test_recent_validated_axes_exclude_scouts_and_expire(core_library):
 
 def test_formations_are_planned_and_observer_does_not_change_control(core_library):
     from dataclasses import asdict
+
     from sim.run_integrated import simulate
     for formation in ('column', 'isolated_scout'):
-        opts = dict(seed=2, use_hive=False, library=core_library, agents=4, steps=110,
-                    scenario='wind', formation=formation)
+        opts = {'seed': 2, 'use_hive': False, 'library': core_library, 'agents': 4, 'steps': 110,
+                    'scenario': 'wind', 'formation': formation}
         plain = asdict(simulate(**opts))
         frames = []
         assert asdict(simulate(**opts, visualization_sink=frames.append)) == plain
@@ -161,6 +163,7 @@ def test_neighborhood_budget_stops_peeling_before_second_removal(core_library):
 
 def test_translating_column_stationary_pocket_uses_navigation_observations(core_library, monkeypatch):
     from dataclasses import asdict
+
     import sim.run_integrated as pipeline
     from sim.wind_field import WindField
     frames, observed_velocities, centers = [], [], []
@@ -177,8 +180,8 @@ def test_translating_column_stationary_pocket_uses_navigation_observations(core_
 
     monkeypatch.setattr(pipeline, 'sample_navigation', sample)
     monkeypatch.setattr(WindField, 'force', force)
-    kwargs = dict(seed=3, use_hive=False, library=core_library, agents=4, steps=120,
-                  scenario='wind', environment='gust', formation='translating_column')
+    kwargs = {'seed': 3, 'use_hive': False, 'library': core_library, 'agents': 4, 'steps': 120,
+                  'scenario': 'wind', 'environment': 'gust', 'formation': 'translating_column'}
     without = asdict(pipeline.simulate(**kwargs))
     observed_velocities.clear(); centers.clear()
     with_observer = asdict(pipeline.simulate(**kwargs, visualization_sink=frames.append))

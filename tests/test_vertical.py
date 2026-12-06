@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from sim.vertical import Experiment, GRAVITY, Vehicle, simulate
+from sim.vertical import GRAVITY, Experiment, Vehicle, simulate
 
 
 def test_hover_at_equilibrium_without_fault():
@@ -79,7 +79,7 @@ def test_cli_json_csv_and_invalid_input(tmp_path):
         rows = list(csv.DictReader(file))
     assert {row["mode"] for row in rows} == {"baseline", "adaptive", "neural"}
     assert "altitude_m" in rows[0]
-    bad = subprocess.run([sys.executable, "-m", "sim.run_vertical", "--dt", "0"], capture_output=True, text=True)
+    bad = subprocess.run([sys.executable, "-m", "sim.run_vertical", "--dt", "0"], capture_output=True, check=False, text=True)
     assert bad.returncode != 0
     assert "dt_s" in bad.stderr
 
@@ -151,8 +151,8 @@ def test_uncertain_parameters_are_recorded_in_cli_and_batch():
     assert data["assumed_vehicle"]["mass_kg"] == 1.1
     assert data["experiment"]["accel_bias_m_s2"] == -1
     assert data["experiment"]["wind_force_n"] == -0.5
-    options = dict(seeds=[4, 5], efficiencies=[1], duration_s=2, fault_time_s=0.5,
-                   accel_bias_m_s2=-0.5, wind_force_n=-0.2, assumed_mass_kg=1.1)
+    options = {"seeds": [4, 5], "efficiencies": [1], "duration_s": 2, "fault_time_s": 0.5,
+                   "accel_bias_m_s2": -0.5, "wind_force_n": -0.2, "assumed_mass_kg": 1.1}
     result = evaluate(**options)
     assert result == evaluate(**options)
     assert result["assumed_vehicle"]["mass_kg"] == 1.1

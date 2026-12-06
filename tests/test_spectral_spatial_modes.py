@@ -1,7 +1,9 @@
 """Native spectral eigenmodes and graph energies; classification is not implemented."""
 import ctypes
+
 import numpy as np
 import pytest
+
 from core.binding import SpectralFilter, spatial_diagnostics
 
 

@@ -56,6 +56,7 @@ def test_hive_outperforms_solo_across_scenarios() -> None:
 
 def test_dimension_errors_do_not_modify_state() -> None:
     import pytest
+
     from hive.consensus import QuantizedPacket
 
     node = HiveNode("a", [1.0, 2.0, 3.0])
@@ -70,6 +71,7 @@ def test_dimension_errors_do_not_modify_state() -> None:
 
 def test_invalid_packets_are_rejected_atomically() -> None:
     import pytest
+
     from hive.consensus import QuantizedPacket
 
     node = HiveNode("a", [1.0, 2.0])

@@ -11,7 +11,15 @@ from collections.abc import Mapping
 
 from hive.consensus import HiveNode
 from hive.policy import SelectivePolicy
-from hive.protocol import MAX_FRAME_BYTES, MAX_PEERS, Message, PeerInbox, ProtocolError, decode, encode
+from hive.protocol import (
+    MAX_FRAME_BYTES,
+    MAX_PEERS,
+    Message,
+    PeerInbox,
+    ProtocolError,
+    decode,
+    encode,
+)
 
 AUTH_MAGIC = b"HMA1"
 TAG_BYTES = hashlib.sha256().digest_size

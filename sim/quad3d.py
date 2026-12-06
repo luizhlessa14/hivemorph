@@ -1,7 +1,9 @@
 """Idealized 3D quadrotor rigid-body plant, for simulation only."""
 from __future__ import annotations
-from dataclasses import dataclass
+
 import math
+from dataclasses import dataclass
+
 from sim.math3d import cross, dot, integrate_quaternion, matvec, rotate, solve, unrotate
 
 G = 9.80665

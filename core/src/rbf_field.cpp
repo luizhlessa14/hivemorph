@@ -39,6 +39,13 @@ bool RbfField::valid() const noexcept {
         std::isfinite(c.advection_scale_s) && c.advection_scale_s>=0 && c.advection_scale_s<=10.;
 }
 void RbfField::reset() noexcept { anchors_={}; count_=0; }
+bool RbfField::anchor(std::size_t index, RbfAnchorView& out) const noexcept {
+    if (index>=count_) return false;
+    const auto& a=anchors_[index];
+    RbfAnchorView view{a.owner,a.position,a.residual,a.t,a.gamma,a.valid_axis};
+    for (std::size_t axis=0;axis<3;++axis) if (!view.valid_axis[axis]) view.residual[axis]=0.;
+    out=view; return true;
+}
 bool RbfField::erase_owner(std::size_t owner) noexcept {
     if (owner>=kMaxFieldNodes) return false;
     std::size_t retained=0;

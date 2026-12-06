@@ -25,7 +25,7 @@ def generate(path: str | Path, *, seeds, library=None, agents=4, steps=300):
         writer.writeheader()
         for seed in seeds:
             session_id = f"flight-{seed}"
-            def sink(tick, agent, q, velocity, gyro, accel, command):
+            def sink(tick, agent, q, velocity, gyro, accel, command, session_id=session_id):
                 if agent != "uav-0":
                     return
                 values = ((tick + 1) * 0.02, *accel, *gyro, *q, *velocity, *command)

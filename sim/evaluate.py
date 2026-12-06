@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, replace
 import json
 import statistics
+from dataclasses import asdict, replace
 
 from sim.vertical import Experiment, Vehicle, simulate
 

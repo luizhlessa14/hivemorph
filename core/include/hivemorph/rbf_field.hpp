@@ -28,6 +28,13 @@ struct RbfPrediction {
     std::array<std::size_t,3> used_axis{}, recent_validated_axis{};
 };
 
+struct RbfAnchorView {
+    std::size_t owner{};
+    Vec3d position{}, residual{};
+    double timestamp{}, gamma{};
+    std::array<bool,3> valid_axis{};
+};
+
 // Cholesky of the top-left n*n symmetric positive definite matrix.
 using AnchorMatrix = std::array<std::array<double, kMaxAnchors>, kMaxAnchors>;
 bool cholesky(const AnchorMatrix& matrix, std::size_t n, AnchorMatrix& lower) noexcept;
@@ -51,6 +58,8 @@ public:
     // Remove all anchors of a contradicted owner, preserving order.
     bool erase_owner(std::size_t owner) noexcept;
     std::size_t size() const noexcept { return count_; }
+    // Read-only diagnostic copy, not a control input. Invalid axes are redacted.
+    bool anchor(std::size_t index, RbfAnchorView& out) const noexcept;
 private:
     struct Anchor { std::size_t owner{}; Vec3d position{}, residual{}; double t{}, gamma{}; std::array<bool,3> valid_axis{}; };
     RbfConfig config_;

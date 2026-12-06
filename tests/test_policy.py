@@ -62,7 +62,7 @@ def test_invalid_policy_parameters(kwargs):
 
 
 def test_mixed_population_reproducible_and_can_expose_negative_transfer():
-    opts = dict(scenario="rotor_degradation", num_agents=5, steps=25, seed=42, population="mixed")
+    opts = {"scenario": "rotor_degradation", "num_agents": 5, "steps": 25, "seed": 42, "population": "mixed"}
     solo = run_simulation(**opts, use_hive=False)
     always = run_simulation(**opts, use_hive=True)
     selective = run_simulation(**opts, use_hive=True, selective=True)
@@ -77,8 +77,8 @@ def test_mixed_population_reproducible_and_can_expose_negative_transfer():
 def test_hive_batch_results_are_paired_and_reproducible():
     from sim.evaluate_hive import evaluate
 
-    options = dict(seeds=[2, 3], agents=4, steps=12, topology="ring", packet_loss=0.3,
-                   delay_steps=1, authenticated=True)
+    options = {"seeds": [2, 3], "agents": 4, "steps": 12, "topology": "ring", "packet_loss": 0.3,
+                   "delay_steps": 1, "authenticated": True}
     result = evaluate(**options)
     assert result == evaluate(**options)
     assert {group["population"] for group in result["groups"]} == {"shared", "mixed"}
@@ -104,6 +104,6 @@ def test_hive_batch_cli_json():
     assert len(data["groups"]) == 2
     assert data["settings"]["authenticated"] is True
     invalid = subprocess.run([sys.executable, "-m", "sim.evaluate_hive", "--seeds", "0"],
-                             text=True, capture_output=True)
+                             text=True, capture_output=True, check=False)
     assert invalid.returncode != 0
     assert "--seeds" in invalid.stderr

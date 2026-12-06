@@ -1,9 +1,9 @@
 """Analytical and numerical checks for the experimental 3D model."""
-from dataclasses import replace
 import json
 import math
 import subprocess
 import sys
+from dataclasses import replace
 
 import pytest
 
@@ -173,7 +173,7 @@ def test_imu_bias_has_effect_in_healthy_scenario():
 
 
 def test_severe_fault_reports_saturation_and_unsafe_envelope():
-    options = dict(scenario="rotor_wind", seed=0, fault_efficiency_override=0.3, gyro_noise=0.02)
+    options = {"scenario": "rotor_wind", "seed": 0, "fault_efficiency_override": 0.3, "gyro_noise": 0.02}
     for adaptive in (False, True):
         result = simulate(**options, adaptive=adaptive)
         assert result.unsafe_envelope

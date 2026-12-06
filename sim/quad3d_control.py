@@ -1,7 +1,9 @@
 """Attitude/altitude baseline and experimental residual estimator; not for flight."""
 from __future__ import annotations
+
 import math
 from dataclasses import dataclass
+
 from models.residual import ResidualMLP
 from sim.math3d import cross, dot, euler, matvec, rotate, solve
 from sim.quad3d import QuadParams, State3D
@@ -20,6 +22,9 @@ def mix(p: QuadParams, desired_wrench, estimated_efficiency=(1.,1.,1.,1.)):
     return tuple(math.sqrt(v) for v in clipped), any(v <= 0. or v >= 1. for v in raw)
 
 
+_DEFAULT_MAX_TILT_RAD = math.radians(25)
+
+
 @dataclass(frozen=True)
 class KinematicMeasurement:
     """Measured position, velocity and attitude only; never environmental truth."""
@@ -34,7 +39,7 @@ class KinematicMeasurement:
             raise ValueError("invalid kinematic measurement")
 
 
-def desired_horizontal_attitude(state, wind_accel=(0., 0., 0.), *, max_tilt_rad=math.radians(25),
+def desired_horizontal_attitude(state, wind_accel=(0., 0., 0.), *, max_tilt_rad=_DEFAULT_MAX_TILT_RAD,
                                 gravity_m_s2=9.80665, target_xy=(0., 0.), target_velocity_xy=(0., 0.)):
     """Position PD + bounded wind feedforward, rotated using measured yaw."""
     if not math.isfinite(max_tilt_rad) or not 0 < max_tilt_rad <= math.radians(45):
@@ -61,7 +66,7 @@ def desired_horizontal_attitude(state, wind_accel=(0., 0., 0.), *, max_tilt_rad=
 
 
 def baseline_control(p: QuadParams, state: State3D | KinematicMeasurement, measured_gyro,
-                     efficiency=(1.,1.,1.,1.), wind_accel=(0.,0.,0.), *, max_tilt_rad=math.radians(25),
+                     efficiency=(1.,1.,1.,1.), wind_accel=(0.,0.,0.), *, max_tilt_rad=_DEFAULT_MAX_TILT_RAD,
                      target_xy=(0., 0.), target_velocity_xy=(0., 0.)):
     """Cascaded horizontal position, attitude and altitude PD on measurements."""
     roll, pitch, yaw = euler(state.quaternion)

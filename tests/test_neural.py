@@ -58,7 +58,7 @@ def test_neural_model_is_bounded_under_repeated_extreme_targets():
 def test_batch_comparison_reports_reproducible_paired_runs():
     from sim.evaluate import evaluate
 
-    options = dict(seeds=[1, 2], efficiencies=[0.4, 1.0], duration_s=2, fault_time_s=0.5)
+    options = {"seeds": [1, 2], "efficiencies": [0.4, 1.0], "duration_s": 2, "fault_time_s": 0.5}
     result = evaluate(**options)
     assert result == evaluate(**options)
     assert len(result["groups"]) == 2
@@ -83,6 +83,6 @@ def test_batch_cli_outputs_valid_json():
     result = subprocess.run(command, check=True, capture_output=True, text=True)
     assert json.loads(result.stdout)["groups"][0]["runs"][0]["seed"] == 0
     invalid = subprocess.run([sys.executable, "-m", "sim.evaluate", "--seeds", "0"],
-                             capture_output=True, text=True)
+                             capture_output=True, check=False, text=True)
     assert invalid.returncode != 0
     assert "--seeds" in invalid.stderr

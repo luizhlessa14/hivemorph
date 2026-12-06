@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 MAX_SAMPLES = 100_000

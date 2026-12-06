@@ -1,4 +1,4 @@
-"""Export a preliminary standalone, read-only position replay."""
+"""Export a standalone, read-only offline WebGL2 replay."""
 import json
 from pathlib import Path
 

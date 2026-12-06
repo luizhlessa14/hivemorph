@@ -41,5 +41,8 @@ int main() {
     if (out.used_axis[0]!=2 || out.used_axis[1]!=2 || out.used_axis[2]!=0 ||
         std::abs(out.mean[0]-1.)>.01 || std::abs(out.mean[1]-2.)>.01 ||
         out.mean[2]!=0. || out.variance[2]!=1.) return 11;
+    RbfAnchorView view{};
+    if (!masked.anchor(0,view) || view.owner!=1 || view.valid_axis[2] || view.residual[2]!=0. ||
+        view.residual[0]!=1. || masked.anchor(2,view)) return 12;
     std::cout << "RBF primitive checks passed\n";
 }

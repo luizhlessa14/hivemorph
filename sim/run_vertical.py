@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import argparse
 import csv
-from dataclasses import asdict, fields, replace
 import json
-from pathlib import Path
 import sys
+from dataclasses import asdict, fields, replace
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:

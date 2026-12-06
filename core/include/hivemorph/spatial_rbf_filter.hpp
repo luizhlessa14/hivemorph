@@ -41,6 +41,7 @@ public:
     bool predict(std::size_t owner, const Vec3d& position, double timestamp,
                  RbfPrediction& out) const noexcept;
     std::size_t size() const noexcept { return field_.size(); }
+    bool anchor(std::size_t index, RbfAnchorView& out) const noexcept { return field_.anchor(index,out); }
 private:
     int apply(const Vec3d*, const Vec3d*, const bool*, std::size_t, double, HybridResult&) noexcept;
     HybridConfig config_;

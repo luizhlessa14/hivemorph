@@ -1,4 +1,5 @@
 import pytest
+
 from hive.auth import AuthenticationError
 from hive.consensus import HiveNode
 from hive.protocol import ProtocolError
@@ -124,8 +125,8 @@ def test_hybrid_pipeline_uses_measured_positions_and_lookahead(core_library, mon
 
 def test_hybrid_complete_loss_falls_back_to_solo(core_library):
     from sim.run_integrated import simulate
-    kwargs = dict(seed=3, library=core_library, agents=4, steps=220, scenario='wind',
-                  environment='vortex', aggregation='hybrid', spectral_window=4, loss=1)
+    kwargs = {'seed': 3, 'library': core_library, 'agents': 4, 'steps': 220, 'scenario': 'wind',
+                  'environment': 'vortex', 'aggregation': 'hybrid', 'spectral_window': 4, 'loss': 1}
     solo = simulate(**kwargs, use_hive=False)
     hive = simulate(**kwargs, use_hive=True)
     assert hive.hybrid_ready == 0 and hive.hybrid_predictions == 0
@@ -135,6 +136,7 @@ def test_hybrid_complete_loss_falls_back_to_solo(core_library):
 
 def test_opt_in_hybrid_demo_is_complete_json(core_library, tmp_path):
     import json
+
     from scripts.run_mvp_demo import run
     report = run(tmp_path, library=core_library, seeds=2, agents=2, steps=110, include_hybrid=True)
     serialized = json.loads((tmp_path / 'report.json').read_text())
@@ -204,9 +206,10 @@ def test_soft_gate_per_axis_with_bulk_lock_and_z_isolation():
 
 def test_visualization_observer_does_not_change_pipeline(core_library):
     from dataclasses import asdict
+
     from sim.run_integrated import simulate
-    opts = dict(seed=1, use_hive=True, library=core_library, agents=2, steps=120,
-                aggregation='hybrid', spectral_window=4, scenario='wind', environment='shear')
+    opts = {'seed': 1, 'use_hive': True, 'library': core_library, 'agents': 2, 'steps': 120,
+                'aggregation': 'hybrid', 'spectral_window': 4, 'scenario': 'wind', 'environment': 'shear'}
     without = asdict(simulate(**opts))
     frames = []
     def observer(frame):
@@ -214,6 +217,11 @@ def test_visualization_observer_does_not_change_pipeline(core_library):
         # Mutating outbound truth and measurements cannot modify controller state.
         frame['visualization_ground_truth']['positions_m'][0][0] = 999
         frame['measured_positions_m'][0][0] = 999
+        frame['drones'][0]['position_m'][0] = 999
+        frame['visualization_ground_truth']['wind_grid'][0]['acceleration_m_s2'][0] = 999
+        frame['anchors'].clear()
+        frame['rbf_grid'].clear()
+        frame['authenticated_edges'].clear()
     assert asdict(simulate(**opts, visualization_sink=observer)) == without
     assert len(frames) == 60 and frames[-1]['time_s'] == pytest.approx(2.36)
     assert all('visualization_ground_truth' in frame for frame in frames)
@@ -247,6 +255,7 @@ def test_masked_z_never_changes_xy_or_diagnostics(core_library):
 
 def test_masked_robust_divergence_matches_weighted_median(core_library):
     import math
+
     from core.binding import SpatialRbfFilter
     positions = [(0., 0., 0.), (.2, 0., 0.), (.8, 0., 0.), (1.2, 0., 0.)]
     residuals = [(0., 0., 0.), (.1, 0., 0.), (.2, 0., 0.), (9., 0., 0.)]

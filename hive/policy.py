@@ -1,10 +1,10 @@
 """Optional research heuristics for peer updates, not flight safety rules."""
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
+from dataclasses import dataclass
 
-from hive.consensus import HiveNode, MAX_ABS_VALUE
+from hive.consensus import MAX_ABS_VALUE, HiveNode
 
 
 @dataclass(frozen=True)
