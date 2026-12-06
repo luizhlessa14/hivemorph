@@ -1,0 +1,59 @@
+--- a/sim/quad3d_control.py
++++ b/sim/quad3d_control.py
+@@ -38 +38 @@
+-                                gravity_m_s2=9.80665):
++                                gravity_m_s2=9.80665, target_xy=(0., 0.)):
+@@ -45,0 +46,2 @@
++    if len(target_xy) != 2 or any(not math.isfinite(x) for x in target_xy):
++        raise ValueError("target must contain two finite coordinates")
+@@ -47,2 +49,2 @@
+-    ax = clamp(-1.2*state.position_m[0] - 1.8*state.velocity_m_s[0] - clamp(wind_accel[0], -2., 2.), -4., 4.)
+-    ay = clamp(-1.2*state.position_m[1] - 1.8*state.velocity_m_s[1] - clamp(wind_accel[1], -2., 2.), -4., 4.)
++    ax = clamp(-1.2*(state.position_m[0]-target_xy[0]) - 1.8*state.velocity_m_s[0] - clamp(wind_accel[0], -2., 2.), -4., 4.)
++    ay = clamp(-1.2*(state.position_m[1]-target_xy[1]) - 1.8*state.velocity_m_s[1] - clamp(wind_accel[1], -2., 2.), -4., 4.)
+@@ -62 +64,2 @@
+-                     efficiency=(1.,1.,1.,1.), wind_accel=(0.,0.,0.), *, max_tilt_rad=math.radians(25)):
++                     efficiency=(1.,1.,1.,1.), wind_accel=(0.,0.,0.), *, max_tilt_rad=math.radians(25),
++                     target_xy=(0., 0.)):
+@@ -66 +69 @@
+-                                                            gravity_m_s2=p.gravity_m_s2)
++                                                            gravity_m_s2=p.gravity_m_s2, target_xy=target_xy)
+--- a/sim/run_integrated.py
++++ b/sim/run_integrated.py
+@@ -4 +4 @@
+-from dataclasses import asdict, dataclass
++from dataclasses import asdict, dataclass, replace
+@@ -102 +102 @@
+-             visualization_sink=None) -> PipelineMetrics:
++             visualization_sink=None, formation="hover") -> PipelineMetrics:
+@@ -111,0 +112,4 @@
++    if formation not in ("hover", "column", "isolated_scout"):
++        raise ValueError("invalid research formation")
++    if formation != "hover" and agents != 4:
++        raise ValueError("research formations require four agents")
+@@ -165 +169,4 @@
+-    states = [hover_state(p) for _ in ids]
++    target_xy = ([(0.,0.)]*agents if formation == "hover" else
++                 [(0.,0.),(.8,0.),(1.6,0.),(2.4,0.)] if formation == "column" else
++                 [(-4.6,0.),(.5,0.),(1.5,0.),(2.5,0.)])
++    states = [replace(hover_state(p), position_m=(*target_xy[i],1.)) for i in range(agents)]
+@@ -196,0 +204,4 @@
++            # A preplanned route, not an observed or true state, brings an
++            # isolated scout within neighbor range after the event starts.
++            if formation == "isolated_scout" and event:
++                target_xy[0] = (-1.5,0.)
+@@ -227 +238 @@
+-                                                      max_tilt_rad=math.radians(max_tilt_deg))
++                                                      max_tilt_rad=math.radians(max_tilt_deg), target_xy=target_xy[i])
+@@ -266 +277 @@
+-                unsafe[i] |= tilt > 45 or not 0 < states[i].position_m[2] < 5 or math.hypot(*states[i].position_m[:2]) > 5
++                unsafe[i] |= tilt > 45 or not 0 < states[i].position_m[2] < 5 or math.hypot(states[i].position_m[0]-target_xy[i][0], states[i].position_m[1]-target_xy[i][1]) > 5
+@@ -270 +281 @@
+-                    trajectory_sq = sum((states[i].position_m[j] - (1.0 if j == 2 else 0.0))**2 for j in range(3))
++                    trajectory_sq = sum((states[i].position_m[j] - (1.0 if j == 2 else target_xy[i][j]))**2 for j in range(3))
+@@ -373,0 +385 @@
++                    "planned_targets_xy": [list(v) for v in target_xy],
+@@ -377,0 +390,3 @@
++                        "degree": list(x.last_result.degree), "gamma": list(x.last_result.gamma),
++                        "suspicious": list(x.last_result.suspicious),
++                        "pending_scout": list(x.last_result.pending_scout),

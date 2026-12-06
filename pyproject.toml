@@ -12,7 +12,10 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0"]
+dev = ["pytest>=8.0", "ruff>=0.9,<1", "numpy>=1.26,<3"]
 
 [tool.setuptools]
-packages = ["hive", "sim"]
+packages = ["core", "hive", "models", "sim", "telemetry", "scripts", "viz"]
+
+[tool.setuptools.package-data]
+viz = ["*.html"]

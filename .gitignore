@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+build/
+*.egg-info/
+
+# Generated integrated demo reports and synthetic data
+/mvp-demo/

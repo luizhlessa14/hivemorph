@@ -19,13 +19,60 @@ jobs:
           python-version: "3.11"
 
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pytest
+        run: python -m pip install -e ".[dev]"
+
+      - name: Lint Python correctness
+        run: python -m ruff check --select E9,F63,F7,F82 .
+
+      - name: Build Python wheel
+        run: python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
+
+      - name: Build C++ core and C ABI for Python
+        run: |
+          cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
 
       - name: Run unit tests
+        env:
+          HIVEMORPH_CORE_LIBRARY: ${{ github.workspace }}/build/libhivemorph_c_api.so
         run: python -m pytest -v
 
+      - name: Run integrated paired swarm benchmarks
+        run: |
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --scenario healthy
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --scenario heterogeneous --loss 0.2 --max-delay 12
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --scenario heterogeneous --loss 0.7 --max-delay 40
+
+      - name: Run spectral attack smoke test
+        run: python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --spectral --scenario heterogeneous --attack-count 1 --attack-type extreme
+
+      - name: Compare integrated healthy and rotor-fault flights
+        run: |
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --agents 1 --scenario healthy
+          python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --agents 1 --scenario rotor --fault-rotor 0 --fault-efficiency 0.6
+
+      - name: Run integrated MVP demo and telemetry replay
+        run: python -m scripts.run_mvp_demo --library build/libhivemorph_c_api.so --output "$RUNNER_TEMP/mvp-demo" --seeds 2
+
       - name: Run fault-injection benchmark
-        run: python sim/run_benchmark.py --scenario rotor_degradation --agents 5
+        run: python sim/run_benchmark.py --scenario rotor_degradation --agents 5 --topology ring --packet-loss 0.3 --delay-steps 2 --authenticated
+
+      - name: Run shared and heterogeneous swarm evaluation
+        run: python -m sim.evaluate_hive --seeds 2 --authenticated
+
+      - name: Run vertical dynamics experiment
+        run: python -m sim.run_vertical --seed 42
+
+      - name: Run paired batch evaluation with sensor bias and model mismatch
+        run: python -m sim.evaluate --seeds 2 --efficiencies 0.4 1.0 --accel-bias -0.5 --wind-force -0.5 --assumed-mass 1.1
+
+      - name: Run 3D quadrotor benchmark
+        run: python -m sim.run_quad3d --seeds 2
+
+      - name: Export and evaluate synthetic telemetry
+        run: |
+          python -m telemetry.from_sim "$RUNNER_TEMP/hivemorph-telemetry.csv" --fault-time 1
+          python -m telemetry.evaluate "$RUNNER_TEMP/hivemorph-telemetry.csv"
 
   cpp-core-build:
     runs-on: ubuntu-latest
@@ -38,3 +85,6 @@ jobs:
 
       - name: Build C++20 core library
         run: cmake --build build --parallel
+
+      - name: Run C++ tests
+        run: ctest --test-dir build --output-on-failure
