@@ -22,7 +22,7 @@ All multi-byte values use network byte order (big-endian). A frame has exactly t
 
 The maximum frame length is 133 bytes. Each reconstructed value (`payload * scale`) must be finite and within ±1,000,000; the scale also cannot exceed 1,000,000. These are numerical guardrails, not safety or trust guarantees.
 
-Schema `1` is reserved for the synthetic vector experiment in `sim/run_benchmark.py`. It is **not** a specification for the C++ latent vector, the vertical neural model, or real drone data. A matching dimension alone does not establish semantic compatibility.
+Schema `1` is reserved for the synthetic vector experiment in `sim/run_benchmark.py`. Schema `2` is reserved for the integrated experiment's three world-frame wind-acceleration values in m/s²; see [integrated pipeline](integrated-pipeline.md). Neither specifies the C++ latent, rotor health or real drone data. A matching dimension alone does not establish semantic compatibility.
 
 ## Receiver semantics and limitations
 

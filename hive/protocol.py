@@ -17,6 +17,8 @@ from hive.policy import SelectivePolicy
 MAGIC = b"HVMP"
 VERSION = 1
 SYNTHETIC_VECTOR_SCHEMA = 1
+# Schema 2: world-frame environmental acceleration (x, y, z), m/s².
+ENVIRONMENT_WIND_SCHEMA = 2
 MAX_SENDER_BYTES = 32
 MAX_DIMENSIONS = 64
 MAX_PEERS = 256

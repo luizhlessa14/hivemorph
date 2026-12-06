@@ -15,9 +15,10 @@ HiveMorph is an **early research prototype** exploring local adaptation and shar
 - A dependency-free, online-trained two-input multilayer perceptron for this experiment, and a batch evaluation program for multiple seeds and fault levels.
 - An initial 3D rigid-body quadrotor simulator with an experimental attitude/altitude controller and hybrid rotor/wind residual estimator. It is not validated for flight and does not control horizontal position.
 - An offline CSV telemetry validator and time-split neural residual evaluation, with a synthetic telemetry export.
+- An integrated simulation connecting the C++ estimator through a C ABI, multi-agent 3D physics and authenticated environmental-only hive frames over simulated lossy/reordering links.
 - Automated tests for both implementations and the vertical experiment.
 
-The C++ and Python implementations are independent; no binding, transport, or flight-stack integration connects them. There is no MAVLink bridge, SITL integration, embedded neural inference, validated real-world fault identification, a validated flight controller, or a physics-based multi-agent simulator yet. See [the development plan](docs/plan.md).
+The integrated benchmark connects the C++ diagnostics, Python 3D simulator and in-memory hive protocol; it has no real network transport or flight-stack integration. There is no MAVLink bridge, SITL integration, embedded neural inference, validated real-world fault identification or validated flight controller. See [the development plan](docs/plan.md).
 
 ## Getting started
 
@@ -27,10 +28,10 @@ Requires Python 3.11+, CMake 3.22+, and a C++20 compiler.
 python -m venv .venv
 # Activate the environment using the command appropriate for your platform.
 python -m pip install -e ".[dev]"
-python -m pytest -v
 cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
+python -m pytest -v
 ```
 
 ## Synthetic experiment
@@ -72,6 +73,14 @@ python -m sim.run_quad3d --seeds 5
 
 The simulation compares baseline and experimental adaptive attitude/altitude control under healthy, wind, rotor-fault and combined scenarios. Horizontal position is uncontrolled; even adaptive runs can drift outside the illustrative envelope. See [3D model details and limitations](docs/quad3d.md).
 
+## Integrated multi-agent simulation
+
+```sh
+python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5
+```
+
+The Linux example compares solo and hive modes using heterogeneous physical agents, a shared wind and simulated loss, variable delay and reordering. Only a typed world-frame wind vector is sent; rotor health and the C++ legacy latent remain local. The C++ core supplies diagnostics and a valid-sample broadcast gate, not flight control. HMAC keys are public simulation-only keys. See [the integrated pipeline](docs/integrated-pipeline.md) for semantics and limitations.
+
 ## Offline telemetry
 
 ```sh
@@ -91,7 +100,7 @@ The exporter generates synthetic data. The evaluator trains on a chronological p
 
 | Path | Purpose |
 | --- | --- |
-| `core/` | Experimental C++ estimator, public header, and CTest executable |
+| `core/` | Experimental local C++ estimator, C ABI, ctypes wrapper and CTest executables |
 | `hive/` | Python quantization, binary frame codec and in-memory state blending |
 | `models/` | Experimental online neural residual predictor |
 | `sim/` | Synthetic vector and vertical dynamics experiments |

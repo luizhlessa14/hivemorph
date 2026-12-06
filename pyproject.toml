@@ -15,4 +15,4 @@ dependencies = []
 dev = ["pytest>=8.0"]
 
 [tool.setuptools]
-packages = ["hive", "models", "sim", "telemetry"]
+packages = ["core", "hive", "models", "sim", "telemetry"]

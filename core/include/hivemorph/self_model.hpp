@@ -40,7 +40,7 @@ public:
     void reset() noexcept;
     std::array<float, kRotorCount> compute_compensation(
         const std::array<float, kRotorCount>& nominal_cmd) const noexcept;
-    void merge_hive_prior(const std::array<float, kLatentDim>& peer_latent, float weight) noexcept;
+    // Legacy heuristic state, local to this vehicle; never exchange as hive state.
     const std::array<float, kLatentDim>& latent() const noexcept { return latent_; }
     float confidence() const noexcept { return confidence_; }
 

@@ -21,8 +21,18 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -e ".[dev]"
 
+      - name: Build C++ core and C ABI for Python
+        run: |
+          cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+
       - name: Run unit tests
+        env:
+          HIVEMORPH_CORE_LIBRARY: ${{ github.workspace }}/build/libhivemorph_c_api.so
         run: python -m pytest -v
+
+      - name: Run integrated paired swarm benchmark
+        run: python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2
 
       - name: Run fault-injection benchmark
         run: python sim/run_benchmark.py --scenario rotor_degradation --agents 5 --topology ring --packet-loss 0.3 --delay-steps 2 --authenticated

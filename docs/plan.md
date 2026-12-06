@@ -26,7 +26,7 @@ The phases below are ordered by dependencies. Work within a phase may proceed in
 
 ## Phase 2 — Physical model and estimators
 
-**Status: experimental 1D and 3D rigid-body models, plus online residual MLPs, implemented but not independently validated.** The 3D estimator combines a single-rotor torque hypothesis with neural residual predictions; its separation is not generally identifiable. See [vertical model](vertical-model.md) and [3D model](quad3d.md).
+**Status: experimental 1D and 3D rigid-body models, online residual MLPs, and a C ABI/ctypes bridge implemented but not independently validated.** The 3D estimator combines a single-rotor torque hypothesis with neural residual predictions; its separation is not generally identifiable. See [vertical model](vertical-model.md) and [3D model](quad3d.md).
 
 - Define a dimensionally consistent rigid-body model with motor geometry, inertia, thrust curves, actuator delay and documented sensor models. Identify parameters from data and measure uncertainty; establish what can and cannot be inferred from available observations.
 - Develop interpretable baseline estimators and neural alternatives; separate environmental disturbances from vehicle-specific damage. Define input normalization, training and inference bounds, failure behavior and model/version compatibility.
@@ -44,9 +44,9 @@ The phases below are ordered by dependencies. Work within a phase may proceed in
 
 ## Phase 4 — Swarm protocol and distributed learning
 
-**Status: experimental binary codec, optional HMAC envelope and in-memory mesh.** Selective fusion is a heuristic that can worsen results; see [protocol](protocol.md), [security](security.md) and [hive evaluation](hive-evaluation.md).
+**Status: experimental binary codec, optional HMAC envelope and in-memory mesh; an integrated 3D benchmark exchanges typed environmental-only states across heterogeneous agents with variable delay, loss and reordering.** See [integrated pipeline](integrated-pipeline.md). Selective fusion is a heuristic that can worsen results; see [protocol](protocol.md), [security](security.md) and [hive evaluation](hive-evaluation.md).
 
-- Define versioned, unit-aware latent semantics and compatibility rules; distinguish shareable environment estimates from vehicle-specific state. Test heterogeneity, poisoning and negative transfer.
+- Implemented for the integrated prototype: schema 2 carries only world-frame environmental acceleration, while rotor and legacy C++ states remain local. Further define validated, unit-aware latent semantics and compatibility rules; distinguish shareable environment estimates from vehicle-specific state. Test heterogeneity, poisoning and negative transfer.
 - Specify session and restart semantics, durable replay protection, transport, discovery, fragmentation, flow control and bandwidth limits. Simulate variable latency, reordering, losses, churn and partitions.
 - Independently review the threat model, authenticated sessions, identity, authorization and key provisioning/rotation/revocation. HMAC alone is not a secure mesh; simulation keys are public.
 - **Exit:** protocol interoperability and adversarial tests, bounded-resource benchmarks, independently reviewed security and evidence that rejected or unavailable peers fail safely under the intended use.

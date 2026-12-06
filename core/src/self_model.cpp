@@ -99,15 +99,4 @@ std::array<float, kRotorCount> OnlineSelfModel::compute_compensation(
     return adjusted;
 }
 
-void OnlineSelfModel::merge_hive_prior(
-    const std::array<float, kLatentDim>& peer_latent, float weight) noexcept {
-    if (!std::isfinite(weight) || !all_finite(peer_latent)) return;
-    const float alpha = std::clamp(weight, 0.0f, 0.5f);
-    for (std::size_t i = 0; i < kLatentDim; ++i) {
-        const float limit = i < 4 ? kMaxLatentMag : 0.5f;
-        const double merged = (1.0 - alpha) * latent_[i] + alpha * static_cast<double>(peer_latent[i]);
-        latent_[i] = static_cast<float>(std::clamp(merged, -static_cast<double>(limit),
-                                                    static_cast<double>(limit)));
-    }
-}
 }  // namespace hivemorph

@@ -28,14 +28,11 @@ int main() {
     sample.angular_rate_rad_s[0] = std::numeric_limits<float>::quiet_NaN();
     model.update(sample);
     check(model.latent() == before, "NaN sample changes state");
-    std::array<float, kLatentDim> peer{};
-    peer.fill(100.0f);
-    model.merge_hive_prior(peer, 0.5f);
-    check(model.latent()[0] <= 2.0f && model.latent()[4] <= 0.5f, "peer limits");
-    const auto merged = model.latent();
-    peer[1] = std::numeric_limits<float>::infinity();
-    model.merge_hive_prior(peer, 0.5f);
-    check(model.latent() == merged, "invalid peer changes state");
+    sample.angular_rate_rad_s[0] = 10.0f;
+    sample.linear_accel_m_s2[2] = 1000.0f;
+    for (int i = 0; i < 100; ++i) model.update(sample);
+    for (std::size_t i = 0; i < kLatentDim; ++i)
+        check(std::abs(model.latent()[i]) <= (i < 4 ? 2.0f : 0.5f), "local latent bounds");
     const auto output = model.compute_compensation({1.0f, -1.0f, 0.5f, std::numeric_limits<float>::quiet_NaN()});
     for (float cmd : output) check(std::isfinite(cmd) && cmd >= 0.0f && cmd <= 1.0f, "command limits");
     model.reset();
