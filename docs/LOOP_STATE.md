@@ -109,7 +109,7 @@ Fonte de checkpoints; critérios completos e ordem definidos na solicitação do
 - **Teste e desempenho:** Release CTest 7/7 e pytest 213/213; paridade NumPy para peeling `atol=1e-8`, testes de parada por energia/orçamento, isolamento, soft e portas rápida/lenta, instrumentação de zero alocação também com peeling ativo. N=8/T=16/48 âncoras, update+predict: antes média 499,932 µs/p99 652,054 µs; depois 533,895 µs/p99 766,462 µs; números locais, não limite temporal. Testes Python e rede não entram. Ruff seleção CI passou; teste visual no browser e CI remoto não verificados para estas alterações.
 - **Próxima ação:** investigar dupla contagem local+feedforward e regressão em rajada, calibrar estimativa observável de advecção/velocidade e confiança temporal, validar especialmente casos de batedor sem snapshot e comparação uniforme explícita. Não reduzir gates nem usar truth para melhorar números. T05/T06 continuam parciais; T11 é manual e T12 não foi iniciado.
 
-### Handoff atual — Caminho A, disjuntor acionado
+### Handoff histórico — Caminho A, disjuntor acionado
 
 - **T03/T04 [!] não fechados:** a trava MP em XY e isolamento vertical retornaram 0/20 regressões saudáveis em trajetória/altitude e 0/20 regressões de altitude em cisalhamento + rotor. Kernel consulta `(p+v*dt_look,t)`. Não houve alterações no peeling C++ nem Dual-Speed; 0/30 falsos positivos de pares honestos no insider invertido e também no batedor isolado; atacantes 15/15 ever-suspeitos com vizinho, em amostra pequena.
 - **Causa raiz/gate:** em coluna física com bolsão estacionário, horizonte 0/0,2 s produziu pico médio de seguidores 0,257682520/0,257690833 m e RMSE 0,151330917/0,151343681 m: o lookahead não melhora. O critério histórico de zero transferência negativa Z também falha: ataque invertido 8/15 e falhas heterogêneas + cisalhamento 1/20 agentes com aumento de altitude >1e-9 m versus solo, apesar de Z direto desligado. `hive` é agregador homogêneo robusto, não modelo RBF uniforme independente. Batedor cap observado em 4/5 seeds a 25 Hz, sem comprovação na quinta.
@@ -155,3 +155,10 @@ Fonte de checkpoints; critérios completos e ordem definidos na solicitação do
 
 - T05–T10 concluídos localmente, com ressalva: nenhum navegador Chromium disponível para teste visual real do HTML/file://; sintaxe JS e testes estruturais passaram. O escopo aceito de T03/T04 preserva limitações de lookahead, altitude sob ataque, amostras pequenas e ausência de garantias.
 - **PR #1 ainda não está pronto para merge/tag:** CI remoto anterior bloqueado por cobrança; é necessário CI remoto verde e avaliação humana, incluindo inspeção visual do replay em navegador. Não fazer merge, tag ou T12 automaticamente; esta sessão não pode mudar de branch.
+
+### Handoff atual — T11, revisão do portão
+
+- T05–T10 já constam como `[x]`; não existe item `[~]` ou `[ ]` nessa faixa para retomar. T11 continua `[ ]`: é portão manual, não aprovação automática de merge ou tag. T12 não foi iniciado.
+- Em nova verificação local da árvore do commit `ff467ad`, CTest 7/7, pytest 221/221, `ruff check .` e `git diff --check` passaram. Sanitizers e comandos de CI constam nos registros T08/T10 acima; o replay ainda carece de inspeção visual em navegador.
+- PR #1 aberto, não pronto: no head `ff467ad`, run remoto [47679188424](https://github.com/luizhlessa14/hivemorph/actions/runs/47679188424) falhou antes de iniciar ambos os jobs por bloqueio de cobrança, segundo as anotações do GitHub. É necessário resolver a cobrança, obter checks remotos verdes e realizar revisão humana antes de merge/tag.
+- As limitações aceitas em T03/T04 não foram corrigidas nem provam zero regressão geral: lookahead piorou o pico no cenário medido e houve 8/15 regressões de altitude no ataque invertido. Testes de isolamento e zero heap instrumentado não são prova de todos os caminhos.
