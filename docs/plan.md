@@ -1,32 +1,78 @@
-# Development plan
+# HiveMorph development and validation plan
 
-This plan is ordered by dependency and risk. The project remains a research prototype; no milestone below implies permission to fly.
+## Objective and boundary
 
-## Foundation — implemented in this iteration
+Build a reproducible research platform for vehicle dynamics, neural residual estimation and swarm information sharing, with a possible future path toward supervised integration with existing flight stacks. The current repository is a prototype. **No phase or passing test here authorizes flight**; real use needs independent safety, security and operational approvals.
 
-- Restore the C++ public interface and compile the library; add CTest coverage.
-- Reject malformed Python vectors and packets before mutating state; bound C++ peer inputs and reject invalid telemetry.
-- Measure final state error against the synthetic ground truth, including agents before disturbance onset; expose a reproducible seed.
-- Describe the actual implementation and run Python and C++ tests in CI.
+The phases below are ordered by dependencies. Work within a phase may proceed in parallel, but the exit criteria must be satisfied before dependent integration. No timeline or flight-readiness claim is implied.
 
-## Next: strengthen correctness
+## Phase 0 — Baseline and project controls
 
-- Implemented: C++ `update_checked` reports invalid, initialized and updated states; `reset` clears estimator state. Still needed: formal coordinate frames, parameter contracts, configurable time-step policy and explicit gap handling.
-- Expand tests for limits, overflow, repeated/malformed messages, quantization error, behavior across seeds, and heterogeneous or changing disturbances. Test compilers and Python versions beyond the current CI configuration.
-- Define the latent-vector schema, semantics, versioning, and compatibility between Python and C++; integrate only after their behavior is specified and tested.
+**Status: partially implemented.** C++ builds and has a status-returning estimator API and CTest; Python has automated tests, input checks and CI. The README describes current capabilities and limitations.
 
-## Research validation
+- Define supported compiler/Python/platform matrices and add them to CI; enable formatting, static checks, dependency and license checks.
+- Document API stability, versioning, releases, reproducibility, contribution review and vulnerability reporting.
+- Define units, frame conventions and reset/gap semantics for every public C++ interface; make configuration errors explicit rather than silently relying on defaults.
+- **Exit:** clean builds and tests across the supported matrix, documented API and repeatable installation; reviewers can reproduce reported results.
 
-- Implemented: a separate one-dimensional vertical dynamics experiment with motor lag, rotor efficiency loss, a baseline, an aggregate-effectiveness estimator and an online neural residual learner. Batch evaluation covers multiple seeds and fault levels, and can inject vertical wind, accelerometer bias and mismatch between true and assumed vehicle parameters. This does not model attitude or establish flight readiness. See [vertical model](vertical-model.md).
+## Phase 1 — Telemetry and offline evaluation
 
-- Develop an identifiable, dimensionally consistent physical model with vehicle parameters and sensor assumptions; validate against known data and quantify uncertainty.
-- Extend the vertical model toward a validated 3D simulation; compare baselines over multiple seeds, fault types and severities, including transient error, stability, control effort and failures.
-- Implemented: a selective-fusion heuristic and reproducible shared/opposite-target swarm comparison. The heuristic can still hurt shared scenarios and does not establish semantic compatibility. Next: distinguish vehicle-specific faults from transferable environmental information using validated schemas and representative data.
+**Status: initial vertical CSV pipeline implemented.** It validates an explicitly specified, gravity-corrected world-frame dataset; exports synthetic samples; trains a neural residual estimator on a chronological prefix and evaluates frozen weights on the suffix. See [telemetry](telemetry.md).
 
-## Communication and integration
+- Specify versioned schemas for sensor timestamps, frames, units, motor-state meaning, vehicle configuration and provenance. Add gap handling, synchronization and data-quality reports; do not treat raw IMU specific force as world acceleration.
+- Add importers for documented log formats only after their semantics are verified; support independent sessions, disjoint vehicles and held-out operating conditions. Record licensing, consent, calibration, metadata, split manifests and dataset hashes.
+- Compare nominal, heuristic and neural predictions with predeclared metrics, baselines and train/validation/test partitions. Quantify sensor bias, uncertainty, drift and out-of-distribution behavior; preserve an untouched final test set.
+- **Exit:** data contract and importer tests cover malformed/sparse/out-of-order inputs; another researcher can reproduce preprocessing, split and results on representative independently collected datasets. Measured labels, units and limitations are independently checked.
 
-- Implemented: a bounded versioned binary codec and in-memory sequence filtering, exercised by a simulated mesh with configurable loss, delay and ring/full topology. An optional experimental HMAC envelope authenticates frames with caller-provided keys, but there is no key-management system or network transport; see [protocol limitations](protocol.md) and [security considerations](security.md).
+## Phase 2 — Physical model and estimators
 
-- Design a schema and session/restart semantics, then implement and test transport and peer discovery. Extend network simulation with variable delay, reordering, bandwidth limits and topology changes.
-- Establish and independently review authentication, authorization, durable replay prevention and key-management design before processing network data. The HMAC experiment alone is insufficient.
-- Only after model and protocol validation, explore a PX4/ArduPilot SITL bridge with independent safety supervision and documented fallback. Hardware experiments require separate safety review and appropriate operational controls.
+**Status: one-dimensional research model and small online MLP implemented, not validated.** Wind, sensor bias and parameter mismatch expose non-identifiability; see [vertical model](vertical-model.md).
+
+- Define a dimensionally consistent rigid-body model with motor geometry, inertia, thrust curves, actuator delay and documented sensor models. Identify parameters from data and measure uncertainty; establish what can and cannot be inferred from available observations.
+- Develop interpretable baseline estimators and neural alternatives; separate environmental disturbances from vehicle-specific damage. Define input normalization, training and inference bounds, failure behavior and model/version compatibility.
+- Test changes against diverse faults, healthy cases, mismatched airframes, sensor failures and independent recorded datasets. Compare transient and steady-state error, uncertainty calibration, false detections and compute cost, not just a favorable simulation.
+- **Exit:** assumptions and units reviewed, model checked against independent data with predefined acceptance thresholds, and neural improvements demonstrated against baselines without leakage across sessions or vehicles. Failure modes and uncertainty are documented.
+
+## Phase 3 — Simulation and control research
+
+**Status: 1D vertical simulation only; no attitude dynamics or validated flight controller.**
+
+- Add 3D translational and rotational dynamics, actuator limits, inertia coupling, gravity and sensor frames; validate numerical integration and physics against analytical cases and independent simulators/data.
+- Add reproducible scenarios for heterogeneous vehicles, actuator faults, environmental changes, latency, dropouts and parameter uncertainty. Include adverse and no-fault cases; record seeds and configurations.
+- Evaluate existing flight-controller baselines and optional compensators separately. Specify bounds, rate limits, supervision, disable conditions and fallback before connecting adaptive output to any controller.
+- **Exit:** numerical convergence and physics tests pass; scenario matrix, metrics and predefined thresholds are reviewed; failure and negative-transfer cases are reported alongside successes. No reliance on a simulator alone for flight readiness.
+
+## Phase 4 — Swarm protocol and distributed learning
+
+**Status: experimental binary codec, optional HMAC envelope and in-memory mesh.** Selective fusion is a heuristic that can worsen results; see [protocol](protocol.md), [security](security.md) and [hive evaluation](hive-evaluation.md).
+
+- Define versioned, unit-aware latent semantics and compatibility rules; distinguish shareable environment estimates from vehicle-specific state. Test heterogeneity, poisoning and negative transfer.
+- Specify session and restart semantics, durable replay protection, transport, discovery, fragmentation, flow control and bandwidth limits. Simulate variable latency, reordering, losses, churn and partitions.
+- Independently review the threat model, authenticated sessions, identity, authorization and key provisioning/rotation/revocation. HMAC alone is not a secure mesh; simulation keys are public.
+- **Exit:** protocol interoperability and adversarial tests, bounded-resource benchmarks, independently reviewed security and evidence that rejected or unavailable peers fail safely under the intended use.
+
+## Phase 5 — Software-in-the-loop integration
+
+**Status: not implemented.**
+
+- Design a read-only telemetry adapter for a documented flight stack first; validate timestamps, coordinate transforms, units and data provenance. Keep adaptive control disabled.
+- Add offline replay and then isolated SITL with the established baseline. Require an independent supervisor, observable state, hard limits, explicit arming and a demonstrable return to baseline before any simulated output can affect control.
+- Exercise faults, restart, stale data, invalid peers, link loss and estimator divergence with repeatable scenarios. Capture logs and compare against baseline under predefined criteria.
+- **Exit:** reviewed adapter and safety design, complete SITL regression suite and failure-injection evidence, including deterministic fallback and no unsafe default activation.
+
+## Phase 6 — Hardware-in-the-loop and operational readiness
+
+**Status: not implemented.**
+
+- Measure worst-case compute, memory, timing, communication loss, power and behavior on representative hardware under stress; test independent watchdog and safe fallback. Verify sensor calibration, configuration, secure boot/update and log integrity.
+- Prepare hazard analysis, failure-mode analysis, test procedures, operator training, maintenance, incident response and rollback. Seek independent control, cybersecurity and aviation reviews, and satisfy applicable laws and permissions.
+- Progress only through separately approved bench and restrained tests with appropriate qualified supervision and emergency procedures. Flight trials, if ever proposed, require a separate approved safety case and operating authorization.
+- **Exit:** documented and independently reviewed safety/security case and successful staged validation. Passing repository tests alone is insufficient.
+
+## Working method and immediate priorities
+
+1. Keep all changes small, testable and reproducible; label assumptions and unfavorable results.
+2. Complete telemetry data contracts and independent datasets before claiming model performance.
+3. Strengthen C++ validation/gap behavior and cross-language schema semantics before integration.
+4. Extend physical and network models, but do not substitute simulation for real validation.
+5. Record unresolved risks: unobservable individual faults, neural drift, negative transfer, spoofing/replay, timing failures and unsafe actuation. Assign owners and explicit review criteria before progressing toward hardware.

@@ -13,6 +13,7 @@ HiveMorph is an **early research prototype** exploring local adaptation and shar
 - A synthetic vector experiment comparing local learning, unrestricted in-memory sharing and an optional selective-sharing heuristic across shared or heterogeneous targets.
 - A parameterized vertical dynamics experiment with motor lag, drag, rotor efficiency loss, vertical wind, acceleration bias and optional mismatch between true and assumed vehicle parameters. It compares baseline, aggregate-adaptive and online neural residual controllers. It does not integrate the hive or C++ estimator.
 - A dependency-free, online-trained two-input multilayer perceptron for this experiment, and a batch evaluation program for multiple seeds and fault levels.
+- An offline CSV telemetry validator and time-split neural residual evaluation, with a synthetic telemetry export.
 - Automated tests for both implementations and the vertical experiment.
 
 The C++ and Python implementations are independent; no binding, transport, or flight-stack integration connects them. There is no MAVLink bridge, SITL integration, embedded neural inference, real-world fault identification, rotational model, or physics-based multi-agent simulator yet. See [the development plan](docs/plan.md).
@@ -62,6 +63,15 @@ python -m sim.evaluate --seeds 5 --efficiencies 0.4 0.7 1.0
 
 Results are descriptive, not a safety or statistical certification. In particular, the no-fault case can expose harm from noisy adaptation.
 
+## Offline telemetry
+
+```sh
+python -m telemetry.from_sim sample.csv --fault-time 1
+python -m telemetry.evaluate sample.csv --train-fraction 0.7
+```
+
+The exporter generates synthetic data. The evaluator trains on a chronological prefix and reports frozen-model errors on the suffix. The [telemetry contract](docs/telemetry.md) specifies required units, synchronization and gravity compensation; arbitrary flight logs cannot be used without appropriate preprocessing. This is offline research, not flight validation.
+
 ## Prototype boundaries
 
 - The C++ update assumes normalized motor commands, uses simplified mixing and gravity relationships, and does not account for vehicle geometry, mass, sensor frames, or dynamics. Its numeric bounds are defensive defaults, **not flight safety limits**. The `update_checked` API reports invalid samples, initialization and updates separately; the legacy `update` returns zero for the first two cases. After a gap or rejected sample, callers must reset or provide a time delta that covers the interval since the last accepted sample.
@@ -76,6 +86,7 @@ Results are descriptive, not a safety or statistical certification. In particula
 | `hive/` | Python quantization, binary frame codec and in-memory state blending |
 | `models/` | Experimental online neural residual predictor |
 | `sim/` | Synthetic vector and vertical dynamics experiments |
+| `telemetry/` | Offline vertical telemetry validation and time-split evaluation |
 | `tests/` | Python tests |
 | `docs/plan.md` | Development priorities and remaining work |
 

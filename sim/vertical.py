@@ -98,6 +98,8 @@ class Sample:
     actual_residual_m_s2: float
     measured_acceleration_m_s2: float
     wind_force_n: float
+    velocity_at_measurement_m_s: float
+    motor_state: tuple[float, float, float, float]
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,7 @@ def simulate(vehicle: Vehicle, config: Experiment, *, adaptive: bool, neural: bo
             motor * health for motor, health in zip(state.motor, efficiency)
         )
         wind = config.wind_force_n if fault_active else 0.0
+        velocity_at_measurement = state.velocity_m_s
         acceleration = (thrust + wind - vehicle.mass_kg * GRAVITY -
                         vehicle.vertical_drag_n_per_m_s * state.velocity_m_s) / vehicle.mass_kg
         measured_acceleration = acceleration + config.accel_bias_m_s2 + rng.gauss(0.0, config.accel_noise_std)
@@ -198,7 +201,8 @@ def simulate(vehicle: Vehicle, config: Experiment, *, adaptive: bool, neural: bo
         trace.append(Sample(elapsed, state.altitude_m, state.velocity_m_s, acceleration,
                             command, estimate if adaptive else None, true_efficiency,
                             None if adaptive else predicted_residual, actual_residual,
-                            measured_acceleration, wind))
+                            measured_acceleration, wind, velocity_at_measurement,
+                            (state.motor[0], state.motor[1], state.motor[2], state.motor[3])))
         control_effort += ROTOR_COUNT * command * command * dt
         if fault_active:
             error_after = state.altitude_m - config.target_m
