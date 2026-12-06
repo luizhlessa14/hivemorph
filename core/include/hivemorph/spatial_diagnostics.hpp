@@ -17,5 +17,9 @@ struct SpatialResult {
 bool spatial_diagnostics(std::size_t n, const Vec3d* positions, const double* mode,
                          const double* innovation, double length, double radius,
                          double min_degree, SpatialResult& out) noexcept;
+// Same graph, but divergence uses a deterministic weighted neighbor median.
+bool spatial_diagnostics_robust(std::size_t n, const Vec3d* positions, const double* mode,
+                                const double* innovation, double length, double radius,
+                                double min_degree, SpatialResult& out) noexcept;
 }
 #endif

@@ -5,8 +5,8 @@ import math
 from collections.abc import Mapping
 
 from hive.auth import AuthenticatedPeerInbox, encode_authenticated, verify_authenticated
-from hive.consensus import HiveNode, dequantize_latent, quantize_latent
-from hive.protocol import ENVIRONMENT_WIND_SCHEMA, ROBUST_WIND_SCHEMA, SPECTRAL_RESIDUAL_SCHEMA, Message, ProtocolError
+from hive.consensus import HiveNode, QuantizedPacket, dequantize_latent, quantize_latent
+from hive.protocol import ENVIRONMENT_WIND_SCHEMA, HYBRID_RESIDUAL_SCHEMA, ROBUST_WIND_SCHEMA, SPECTRAL_RESIDUAL_SCHEMA, Message, ProtocolError
 
 WIND_LIMIT = 5.0  # m/s², numerical protocol bound, not a flight-safety limit.
 
@@ -209,3 +209,135 @@ class SpectralWindInbox:
                 if abs(delta) > 1e-12:
                     self.fusion_count[a] += 1
         self.pending = {seq: v for seq, v in self.pending.items() if seq > self.last_processed}
+
+
+def encode_hybrid_sample(sender, sequence, position, residual, fault_suspected, confidence, *, key):
+    """Authenticated measured position + residual; fault is an untrusted peer claim."""
+    if (len(position) != 3 or any(not math.isfinite(v) or abs(v) > 10 for v in position)
+            or type(fault_suspected) is not bool):
+        raise ProtocolError('invalid hybrid observed position or fault flag')
+    _check_wind(residual)
+    # A fault-masked Z is an invalid placeholder, never an environmental value.
+    shared_residual = (residual[0], residual[1], 0. if fault_suspected else residual[2])
+    packet = quantize_latent(sender, [*position, *shared_residual], confidence)
+    # The last int8 is a literal flag, not a scaled physical quantity.
+    packet = QuantizedPacket(packet.sender_id, packet.scale, packet.confidence,
+                             (*packet.payload, int(fault_suspected)))
+    return encode_authenticated(Message(HYBRID_RESIDUAL_SCHEMA, sequence, packet), key=key)
+
+
+def _decode_hybrid_sample(message):
+    if message.schema != HYBRID_RESIDUAL_SCHEMA or len(message.packet.payload) != 7:
+        raise ProtocolError('hybrid sample schema mismatch')
+    flag = message.packet.payload[6]
+    if flag not in (0, 1):
+        raise ProtocolError('invalid hybrid fault flag')
+    values = dequantize_latent(message.packet)
+    # A half quantization step of error is admissible at the physical bounds.
+    tolerance = message.packet.scale/2 + 1e-12
+    if (message.packet.scale > 10/127 + 1e-6 or
+            any(abs(v) > 10+tolerance for v in values[:3]) or
+            any(abs(v) > WIND_LIMIT+tolerance for v in values[3:6])):
+        raise ProtocolError('hybrid sample out of range')
+    return tuple(values[:3]), tuple(values[3:6]), bool(flag)
+
+
+class HybridWindInbox:
+    """Synchronize authenticated observed batches; experimental, in-memory only."""
+    def __init__(self, node, *, peer_keys, own_key, sigma, library=None, window=16, dt=.02, ttl_steps=60):
+        from core.binding import SpatialRbfFilter
+        if not math.isfinite(dt) or dt <= 0 or type(ttl_steps) is not int or ttl_steps < 1:
+            raise ValueError('invalid hybrid clock configuration')
+        self.node, self.keys, self.own_key, self.dt, self.ttl = node, dict(peer_keys), own_key, dt, ttl_steps
+        self.names = tuple(sorted([node.agent_id, *self.keys]))
+        self.index = self.names.index(node.agent_id)
+        self.filter = SpatialRbfFilter(len(self.names), window, sigma, library=library, masked=True)
+        self._auth = AuthenticatedPeerInbox(HiveNode(node.agent_id, [0.]*7), peer_keys=self.keys,
+                                             schema=HYBRID_RESIDUAL_SCHEMA)
+        self.pending = {}
+        self.last_processed = -1
+        self.last_result = None
+        self.ever_suspicious = [False] * len(self.names)
+        self.updates = self.ready = self.prediction_count = 0
+        self.fusion_count = [0, 0, 0]
+        self._gate_streak = [0, 0]
+        self._gate_sequence = -1
+
+    def close(self):
+        self.filter.close()
+
+    def add_local(self, frame, now):
+        message, _ = verify_authenticated(frame, keys={self.node.agent_id: self.own_key})
+        if message.sequence != now:
+            raise ProtocolError('invalid local hybrid time')
+        sample = _decode_hybrid_sample(message)
+        self.pending.setdefault(message.sequence, {})[self.node.agent_id] = sample
+
+    def receive(self, frame, *, now):
+        message, _ = verify_authenticated(frame, keys=self.keys)
+        if type(now) is not int or message.sequence > now:
+            raise ProtocolError('invalid hybrid timestamp')
+        sample = _decode_hybrid_sample(message)
+        if not self._auth.receive(frame, max_blend=0.):
+            return False
+        if message.sequence <= self.last_processed or now-message.sequence > self.ttl:
+            return False
+        self.pending.setdefault(message.sequence, {})[message.packet.sender_id] = sample
+        return True
+
+    def fuse(self, now, *, axis_valid=(True, True, True)):
+        self.pending = {seq: col for seq, col in self.pending.items()
+                        if self.last_processed < seq and 0 <= now-seq <= self.ttl}
+        for seq in sorted(self.pending):
+            column = self.pending[seq]
+            if any(name not in column for name in self.names):
+                continue
+            samples = [column[name] for name in self.names]
+            self.last_result = self.filter.update([x[0] for x in samples], [x[1] for x in samples],
+                                                  [x[2] for x in samples], seq*self.dt)
+            self.last_processed = seq
+            self.updates += 1
+            self.ready += self.last_result.status == 1
+            if self.last_result.status == 1:
+                self.ever_suspicious = [old or bool(new) for old, new in
+                                        zip(self.ever_suspicious, self.last_result.suspicious)]
+        self.pending = {seq: col for seq, col in self.pending.items() if seq > self.last_processed}
+
+    def correction_xy(self, forecast, local, *, k_snr=3., deadzone=.01):
+        """Hard spectral/SNR gate; activation requires two distinct ready columns.
+
+        A failed condition closes immediately, even during hysteresis. Z is not
+        fused: smooth-mode altitude control remains unvalidated.
+        """
+        result = self.last_result
+        if result is None or result.status != 1:
+            self._gate_streak = [0, 0]
+            return (0., 0.)
+        fresh = self.last_processed != self._gate_sequence
+        corrections = []
+        for a in range(2):
+            eligible = (forecast.used_axis[a] > 0 and
+                        result.largest[a] > result.critical[a] and
+                        abs(forecast.mean[a]) >= k_snr*math.sqrt(forecast.variance[a]) and
+                        abs(forecast.mean[a]-local[a]) > deadzone)
+            if not eligible:
+                self._gate_streak[a] = 0
+            elif fresh:
+                self._gate_streak[a] = min(2, self._gate_streak[a] + 1)
+            delta = forecast.mean[a]-local[a]
+            corrections.append(max(-.2, min(.2, .10*delta/(1.+forecast.variance[a])))
+                               if eligible and self._gate_streak[a] >= 2 else 0.)
+        self._gate_sequence = self.last_processed
+        return tuple(corrections)
+
+    def predict_future(self, position, velocity, tick, horizon=.2):
+        """LODO forecast from measured navigation only; caller bounds correction."""
+        if (self.last_result is None or self.last_result.status != 1 or
+                not math.isfinite(horizon) or not 0 <= horizon <= 1 or
+                len(position) != 3 or len(velocity) != 3):
+            return None
+        future = tuple(position[i] + horizon*velocity[i] for i in range(3))
+        try:
+            return self.filter.predict(self.index, future, tick*self.dt+horizon)
+        except ValueError:
+            return None  # invalid or out-of-bounds navigation: local fallback

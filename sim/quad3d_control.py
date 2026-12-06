@@ -110,6 +110,9 @@ class ResidualEstimator3D:
         self.variance_accumulator = [0., 0., 0.]
         self.innovation = [0., 0., 0.]
         self.sample_residual = [0., 0., 0.]
+        # Uncorrected nominal residual for the opt-in native mixer projection.
+        self.nominal_sample_residual = [0., 0., 0.]
+        self.residual_ready = False
         self.noise_std = [0., 0., 0.]
         self.active = [False, False, False]
         self.output = [0., 0., 0.]
@@ -187,6 +190,12 @@ class ResidualEstimator3D:
                 self.variance_accumulator[i] += delta*(value-self.bias[i])
                 self.noise_std[i] = math.sqrt(self.variance_accumulator[i]/max(1,n-1))
             return
+        estimated_deficit = rotate(before.quaternion, (0., 0.,
+            p.max_thrust_n*sum(m*m*loss for m,loss in zip(motors,self.loss))/p.mass_kg))
+        nominal_residual = [clamp(measured_accel[i]-expected_accel[i]-estimated_deficit[i], -5., 5.)
+                            for i in range(3)]
+        self.nominal_sample_residual = [clamp(nominal_residual[i]-self.bias[i], -5., 5.) for i in range(3)]
+        self.residual_ready = True
         smoothing = -math.expm1(-dt/0.25)
         for i,net in enumerate(self.nets):
             target = clamp(observed[i] - self.bias[i], -5., 5.)

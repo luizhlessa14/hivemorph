@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>HiveMorph preliminary offline replay</title>
+<style>body{background:#101820;color:#e3f1f1;font:16px sans-serif;margin:2rem}canvas{background:#1d3038;border:1px solid #6bb;width:min(90vw,720px);height:min(70vw,540px)}label{display:block;margin:1rem 0}#status{white-space:pre-wrap}</style></head><body>
+<h1>Offline position replay — preliminary</h1>
+<p>Research simulation only. XY projection of measured positions; not a flight controller. Missing field, anchors and links are not represented.</p>
+<label>Import a local report or trace <input id="file" type="file" accept="application/json,.json"></label>
+<canvas id="view" width="720" height="540"></canvas><div id="status"></div>
+<script type="application/json" id="trace">__TRACE_JSON__</script>
+<script>
+'use strict';
+const canvas=document.getElementById('view'), status=document.getElementById('status');
+const gl=canvas.getContext('webgl2');
+if (!gl) { status.textContent='WebGL2 is unavailable.'; } else {
+  const shader=(type, source)=>{const s=gl.createShader(type);gl.shaderSource(s,source);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s));return s;};
+  const program=gl.createProgram();
+  gl.attachShader(program,shader(gl.VERTEX_SHADER,'#version 300 es\nin vec2 p;void main(){gl_Position=vec4(p,0.,1.);gl_PointSize=12.;}'));
+  gl.attachShader(program,shader(gl.FRAGMENT_SHADER,'#version 300 es\nprecision mediump float;out vec4 color;void main(){color=vec4(.35,.9,.8,1.);}'));
+  gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferData(gl.ARRAY_BUFFER,8*2*4,gl.DYNAMIC_DRAW);
+  const loc=gl.getAttribLocation(program,'p');gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+  const coords=new Float32Array(16);
+  let frames=[], start=performance.now();
+  function load(value){
+    const trace=value.replay_trace || value;
+    if(!trace || !Array.isArray(trace.frames) || !trace.frames.length || trace.frames.length>100000) throw Error('Invalid trace');
+    for(const f of trace.frames){if(!Number.isFinite(f.time_s)||!Array.isArray(f.measured_positions_m)||f.measured_positions_m.length>8||f.measured_positions_m.some(p=>!Array.isArray(p)||p.length!==3||p.some(x=>!Number.isFinite(x)))) throw Error('Invalid frame');}
+    frames=trace.frames;start=performance.now();
+  }
+  try{load(JSON.parse(document.getElementById('trace').textContent));}catch(e){status.textContent=e.message;}
+  document.getElementById('file').addEventListener('change',async e=>{try{const file=e.target.files[0];if(!file||file.size>50000000) throw Error('File too large');load(JSON.parse(await file.text()));}catch(err){status.textContent=err.message;}});
+  function render(now){
+    if(frames.length){const duration=frames[frames.length-1].time_s||1, t=((now-start)/1000)%duration;
+      let lo=0,hi=frames.length-1;while(lo<hi){const mid=Math.ceil((lo+hi)/2);if(frames[mid].time_s<=t)lo=mid;else hi=mid-1;}
+      const f=frames[lo], points=f.measured_positions_m;for(let i=0;i<points.length;i++){coords[2*i]=points[i][0]/5;coords[2*i+1]=points[i][1]/5;}
+      gl.viewport(0,0,canvas.width,canvas.height);gl.clearColor(.07,.12,.15,1);gl.clear(gl.COLOR_BUFFER_BIT);gl.bindBuffer(gl.ARRAY_BUFFER,buffer);gl.bufferSubData(gl.ARRAY_BUFFER,0,coords);gl.drawArrays(gl.POINTS,0,points.length);
+      status.textContent='t = '+f.time_s.toFixed(2)+' s • '+points.length+' drones • measured XY, ±5 m';}
+    requestAnimationFrame(render);
+  }
+  requestAnimationFrame(render);
+}
+</script></body></html>

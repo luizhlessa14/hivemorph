@@ -15,4 +15,7 @@ dependencies = []
 dev = ["pytest>=8.0", "ruff>=0.9,<1", "numpy>=1.26,<3"]
 
 [tool.setuptools]
-packages = ["core", "hive", "models", "sim", "telemetry", "scripts"]
+packages = ["core", "hive", "models", "sim", "telemetry", "scripts", "viz"]
+
+[tool.setuptools.package-data]
+viz = ["*.html"]

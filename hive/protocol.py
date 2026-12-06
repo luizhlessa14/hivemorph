@@ -23,6 +23,8 @@ ENVIRONMENT_WIND_SCHEMA = 2
 ROBUST_WIND_SCHEMA = 3
 # Schema 4: raw model residual samples (world acceleration, m/s²), not wind estimates.
 SPECTRAL_RESIDUAL_SCHEMA = 4
+# Schema 5: measured world position, corrected residual, and local fault flag.
+HYBRID_RESIDUAL_SCHEMA = 5
 MAX_SENDER_BYTES = 32
 MAX_DIMENSIONS = 64
 MAX_PEERS = 256

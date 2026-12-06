@@ -1,10 +1,13 @@
 #include "hivemorph/spatial_diagnostics.hpp"
+#include <algorithm>
 #include <cmath>
 
 namespace hivemorph {
-bool spatial_diagnostics(std::size_t n, const Vec3d* positions, const double* mode,
-                         const double* innovation, double length, double radius,
-                         double min_degree, SpatialResult& out) noexcept {
+namespace {
+struct WeightedValue { double value{}, weight{}; };
+bool compute(std::size_t n, const Vec3d* positions, const double* mode,
+             const double* innovation, double length, double radius,
+             double min_degree, SpatialResult& out, bool robust) noexcept {
     if (n<1 || n>kMaxDrones || !positions || !mode || !innovation ||
         !std::isfinite(length) || length<.01 || length>1000 ||
         !std::isfinite(radius) || radius<=0 || radius>10000 ||
@@ -47,16 +50,43 @@ bool spatial_diagnostics(std::size_t n, const Vec3d* positions, const double* mo
         if (result.degree[i]<=0.) { result.gamma[i]=.35; continue; }
         result.gamma[i]=1.;
         double neighbor=0.;
+        std::array<WeightedValue,kMaxDrones> values{}; std::size_t count=0;
         for (std::size_t j=0;j<n;++j) {
             neighbor+=weights[i][j]*innovation[j];
+            if (robust && weights[i][j]>0.) values[count++]={innovation[j],weights[i][j]};
             if (j>i && weights[i][j]>0.) {
                 const double d=mode[i]/std::sqrt(result.degree[i])-mode[j]/std::sqrt(result.degree[j]);
                 result.dirichlet+=weights[i][j]*d*d;
             }
         }
-        result.divergence[i]=std::abs(innovation[i]-neighbor/result.degree[i]);
+        double center=neighbor/result.degree[i];
+        if (robust) {
+            std::sort(values.begin(),values.begin()+count,[](const WeightedValue& a,const WeightedValue& b) {
+                return a.value<b.value;
+            });
+            double weight=0.;
+            for (std::size_t k=0;k<count;++k) {
+                weight+=values[k].weight;
+                if (weight>=result.degree[i]*.5) {
+                    center=values[k].value;
+                    if (k+1<count && std::abs(weight-result.degree[i]*.5)<1e-12*result.degree[i])
+                        center=(center+values[k+1].value)*.5;
+                    break;
+                }
+            }
+        }
+        result.divergence[i]=std::abs(innovation[i]-center);
     }
     out=result;
     return true;
+}
+}
+bool spatial_diagnostics(std::size_t n, const Vec3d* p, const double* v, const double* z,
+                         double length, double radius, double degree, SpatialResult& out) noexcept {
+    return compute(n,p,v,z,length,radius,degree,out,false);
+}
+bool spatial_diagnostics_robust(std::size_t n, const Vec3d* p, const double* v, const double* z,
+                                double length, double radius, double degree, SpatialResult& out) noexcept {
+    return compute(n,p,v,z,length,radius,degree,out,true);
 }
 }

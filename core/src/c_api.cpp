@@ -3,6 +3,8 @@
 #include "hivemorph/spectral_filter.hpp"
 #include "hivemorph/rbf_field.hpp"
 #include "hivemorph/spatial_diagnostics.hpp"
+#include "hivemorph/spatial_rbf_filter.hpp"
+#include "hivemorph/mixer_residual.hpp"
 #include <algorithm>
 #include <cmath>
 #include <new>
@@ -15,6 +17,8 @@ struct hm_spectral {
                 double c, double alpha, double local, double kappa)
         : value(n, t, sigma, c, alpha, local, kappa), nodes(n) {}
 };
+struct hm_hybrid { hivemorph::SpatialRbfFilter value; size_t nodes;
+    explicit hm_hybrid(const hivemorph::HybridConfig& c) : value(c), nodes(c.nodes) {} };
 struct hm_rbf { hivemorph::RbfField value; explicit hm_rbf(hivemorph::RbfConfig cfg) : value(cfg) {} };
 extern "C" {
 int hm_api_version(void) { return 1; }
@@ -147,6 +151,94 @@ int hm_spatial_diagnostics(size_t n, const double* positions, size_t np, const d
     std::copy(r.degree.begin(),r.degree.end(),out->degree);
     std::copy(r.divergence.begin(),r.divergence.end(),out->divergence);
     std::copy(r.gamma.begin(),r.gamma.end(),out->gamma);
+    return HM_UPDATED;
+}
+
+int hm_project_mixer_residual(const double* accel, size_t na, const double* torque, size_t nt,
+                              const double* columns, size_t nc, hm_mixer_result* out) {
+    if (!accel || !torque || !columns || !out || na!=3 || nt!=3 || nc!=24) return HM_ERROR;
+    std::array<hivemorph::RotorColumn,4> c{};
+    for (size_t i=0;i<4;++i) for (size_t a=0;a<3;++a) {
+        c[i].acceleration_world[a]=columns[6*i+a]; c[i].torque_body[a]=columns[6*i+3+a];
+    }
+    hivemorph::MixerResidualResult result{};
+    if (!hivemorph::project_mixer_residual({accel[0],accel[1],accel[2]},
+                                            {torque[0],torque[1],torque[2]},c,result)) return HM_INVALID_SAMPLE;
+    std::copy(result.environmental_acceleration.begin(),result.environmental_acceleration.end(),out->environmental_acceleration);
+    std::copy(result.unexplained_torque.begin(),result.unexplained_torque.end(),out->unexplained_torque);
+    out->loss_fraction=result.loss_fraction; out->rotor=result.rotor;
+    out->fault_suspected=result.fault_suspected; out->explained=result.explained; return HM_UPDATED;
+}
+hm_hybrid* hm_hybrid_create(size_t n, size_t window, const double* sigma, size_t ns,
+                            double length, double radius, double min_degree) {
+    if (!sigma || ns!=3) return nullptr;
+    hivemorph::HybridConfig c{}; c.nodes=n; c.window=window; c.sigma={sigma[0],sigma[1],sigma[2]};
+    c.field.sigma=c.sigma; c.length=length; c.radius=radius; c.min_degree=min_degree;
+    auto* filter=new (std::nothrow) hm_hybrid(c);
+    if (filter && !filter->value.valid()) { delete filter; return nullptr; }
+    return filter;
+}
+hm_hybrid* hm_hybrid_create_masked(size_t n, size_t window, const double* sigma, size_t ns,
+                                   double length, double radius, double min_degree) {
+    if (!sigma || ns!=3) return nullptr;
+    hivemorph::HybridConfig c{}; c.nodes=n; c.window=window; c.sigma={sigma[0],sigma[1],sigma[2]};
+    c.field.sigma=c.sigma; c.length=length; c.radius=radius; c.min_degree=min_degree; c.mask_fault_z=true; c.robust_divergence=true;
+    auto* filter=new (std::nothrow) hm_hybrid(c);
+    if (filter && !filter->value.valid()) { delete filter; return nullptr; }
+    return filter;
+}
+int hm_hybrid_predict_masked(const hm_hybrid* f, size_t owner, const double* p, size_t np,
+                             double t, hm_hybrid_prediction* out) {
+    if (!f || !p || np!=3 || !out) return HM_ERROR;
+    hivemorph::RbfPrediction result{};
+    if (!f->value.predict(owner,{p[0],p[1],p[2]},t,result)) return HM_INVALID_SAMPLE;
+    std::copy(result.mean.begin(),result.mean.end(),out->mean);
+    std::copy(result.variance.begin(),result.variance.end(),out->variance);
+    std::copy(result.used_axis.begin(),result.used_axis.end(),out->used_axis);
+    out->active=f->value.size(); return HM_UPDATED;
+}
+void hm_hybrid_destroy(hm_hybrid* f) { delete f; }
+int hm_hybrid_reset(hm_hybrid* f) { if (!f) return HM_ERROR; f->value.reset(); return 0; }
+int hm_hybrid_update(hm_hybrid* f, const double* p, size_t np, const double* r, size_t nr,
+                     const unsigned char* flags, size_t nf, double t, hm_hybrid_result* out) {
+    if (!f || !p || !r || !flags || !out || np!=f->nodes*3 || nr!=f->nodes*3 || nf!=f->nodes) return HM_ERROR;
+    std::array<hivemorph::Vec3d,HM_SPECTRAL_MAX_N> positions{}, residuals{};
+    std::array<bool,HM_SPECTRAL_MAX_N> fault{};
+    for (size_t i=0;i<f->nodes;++i) {
+        if (flags[i]>1) return HM_INVALID_SAMPLE;
+        fault[i]=flags[i]!=0;
+        for (size_t a=0;a<3;++a) { positions[i][a]=p[3*i+a]; residuals[i][a]=r[3*i+a]; }
+    }
+    hivemorph::HybridResult result{};
+    int status=f->value.update(positions.data(),residuals.data(),fault.data(),f->nodes,t,result);
+    if (status<0) return HM_INVALID_SAMPLE;
+    *out={}; out->samples=result.samples; out->anchors=result.anchors;
+    for (size_t a=0;a<3;++a) {
+        out->largest[a]=result.spectral.largest[a]; out->critical[a]=result.spectral.critical[a];
+        out->ipr[a]=result.spectral.ipr[a]; out->effective[a]=result.spectral.effective[a];
+        for (size_t k=0;k<f->nodes;++k) {
+            out->eigenvalues[a*HM_SPECTRAL_MAX_N+k]=result.eigenvalues[a][k];
+            out->dirichlet[a*HM_SPECTRAL_MAX_N+k]=result.dirichlet[a][k];
+            out->regime[a*HM_SPECTRAL_MAX_N+k]=static_cast<unsigned char>(result.regime[a][k]);
+        }
+    }
+    for (size_t i=0;i<f->nodes;++i) {
+        out->degree[i]=result.degree[i]; out->gamma[i]=result.gamma[i];
+        out->suspicious[i]=result.suspicious[i]; out->pending_scout[i]=result.pending_scout[i]; out->local_fault[i]=result.local_fault[i];
+        for (size_t a=0;a<3;++a) {
+            out->prediction[3*i+a]=result.prediction[i][a]; out->variance[3*i+a]=result.variance[i][a];
+            out->innovation[3*i+a]=result.innovation[i][a]; out->divergence[3*i+a]=result.divergence[i][a];
+        }
+    }
+    return status;
+}
+int hm_hybrid_predict(const hm_hybrid* f, size_t owner, const double* p, size_t np, double t, hm_rbf_result* out) {
+    if (!f || !p || np!=3 || !out) return HM_ERROR;
+    hivemorph::RbfPrediction result{};
+    if (!f->value.predict(owner,{p[0],p[1],p[2]},t,result)) return HM_INVALID_SAMPLE;
+    std::copy(result.mean.begin(),result.mean.end(),out->mean);
+    std::copy(result.variance.begin(),result.variance.end(),out->variance);
+    out->used=result.used; out->active=f->value.size();
     return HM_UPDATED;
 }
 }

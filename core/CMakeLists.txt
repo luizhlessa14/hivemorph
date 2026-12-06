@@ -11,6 +11,7 @@ add_library(hivemorph_core STATIC
     src/rbf_field.cpp
     src/mixer_residual.cpp
     src/spatial_diagnostics.cpp
+    src/spatial_rbf_filter.cpp
 )
 
 target_include_directories(hivemorph_core PUBLIC
@@ -31,6 +32,13 @@ if(BUILD_TESTING)
     add_executable(hivemorph_spectral_tests tests/test_spectral.cpp)
     target_link_libraries(hivemorph_spectral_tests PRIVATE hivemorph_core)
     add_test(NAME hivemorph_spectral_tests COMMAND hivemorph_spectral_tests)
+    add_executable(hivemorph_hybrid_tests tests/test_spatial_rbf.cpp)
+    target_link_libraries(hivemorph_hybrid_tests PRIVATE hivemorph_core)
+    if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_definitions(hivemorph_hybrid_tests PRIVATE HM_WRAP_ALLOC)
+        target_link_options(hivemorph_hybrid_tests PRIVATE -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc)
+    endif()
+    add_test(NAME hivemorph_hybrid_tests COMMAND hivemorph_hybrid_tests)
     add_executable(hivemorph_spatial_tests tests/test_spatial.cpp)
     target_link_libraries(hivemorph_spatial_tests PRIVATE hivemorph_core)
     add_test(NAME hivemorph_spatial_tests COMMAND hivemorph_spatial_tests)

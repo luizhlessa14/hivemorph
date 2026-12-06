@@ -21,6 +21,12 @@ int main() {
     SpatialResult r{};
     if (!spatial_diagnostics(4,p.data(),v.data(),z.data(),1,5,.01,r) ||
         r.dirichlet>1e-12 || r.gamma[3]>.35 || r.degree[3]!=0 || r.divergence[0]>1e-12) return 1;
+    // Equal-distance neighborhood: one extreme peer must not drag the
+    // weighted-median center of another otherwise-consistent peer.
+    p[3]={0,0,0}; z[0]=z[1]=z[2]=0.; z[3]=100.;
+    SpatialResult robust{};
+    if (!spatial_diagnostics_robust(4,p.data(),v.data(),z.data(),1,5,.01,robust) ||
+        robust.divergence[0]!=0. || robust.divergence[3]!=100.) return 9;
     r.dirichlet=123;
     if (spatial_diagnostics(4,p.data(),v.data(),z.data(),0,5,.01,r) || r.dirichlet!=123) return 2;
     for (std::size_t i=0;i<32;++i) { p[i]={i*.01,0,0}; v[i]=1/std::sqrt(32.); z[i]=std::sin(i); }

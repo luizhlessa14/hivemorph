@@ -64,6 +64,52 @@ HM_API int hm_spatial_diagnostics(size_t nodes, const double* positions, size_t 
                                   const double* mode, size_t mode_count,
                                   const double* innovation, size_t innovation_count,
                                   double length, double radius, double min_degree, hm_spatial_result* output);
+/* Single-rotor projection. Columns are four 6-tuples:
+ * world acceleration xyz (m/s^2), body torque xyz (N m). */
+typedef struct hm_mixer_result {
+    double environmental_acceleration[3], unexplained_torque[3], loss_fraction;
+    size_t rotor;
+    unsigned char fault_suspected, explained;
+} hm_mixer_result;
+HM_API int hm_project_mixer_residual(const double* acceleration, size_t acceleration_count,
+                                     const double* torque, size_t torque_count,
+                                     const double* columns, size_t columns_count, hm_mixer_result* output);
+/* Experimental spatial RMT + RBF core; complete synchronized observed batch.
+ * Not a security guarantee or flight controller. N<=32, window<=64. */
+typedef struct hm_hybrid hm_hybrid;
+typedef struct hm_hybrid_result {
+    size_t samples, anchors;
+    double largest[3], critical[3], ipr[3], effective[3];
+    double eigenvalues[3*HM_SPECTRAL_MAX_N], dirichlet[3*HM_SPECTRAL_MAX_N];
+    unsigned char regime[3*HM_SPECTRAL_MAX_N]; /* 0 bulk, 1 smooth, 2 local, 3 rough, 4 unsupported */
+    double prediction[3*HM_SPECTRAL_MAX_N], variance[3*HM_SPECTRAL_MAX_N];
+    double innovation[3*HM_SPECTRAL_MAX_N], divergence[3*HM_SPECTRAL_MAX_N];
+    double degree[HM_SPECTRAL_MAX_N], gamma[HM_SPECTRAL_MAX_N];
+    unsigned char suspicious[HM_SPECTRAL_MAX_N], pending_scout[HM_SPECTRAL_MAX_N], local_fault[HM_SPECTRAL_MAX_N];
+} hm_hybrid_result;
+HM_API hm_hybrid* hm_hybrid_create(size_t nodes, size_t window, const double* sigma, size_t sigma_count,
+                                    double length, double radius, double min_degree);
+/* Opt-in experimental per-axis masking and robust policy. */
+HM_API hm_hybrid* hm_hybrid_create_masked(size_t nodes, size_t window, const double* sigma, size_t sigma_count,
+                                          double length, double radius, double min_degree);
+typedef struct hm_hybrid_prediction {
+    double mean[3], variance[3];
+    size_t used_axis[3], active;
+} hm_hybrid_prediction;
+HM_API int hm_hybrid_predict_masked(const hm_hybrid* filter, size_t excluded_owner,
+                                     const double* position, size_t position_count,
+                                     double timestamp, hm_hybrid_prediction* output);
+HM_API void hm_hybrid_destroy(hm_hybrid* filter);
+HM_API int hm_hybrid_reset(hm_hybrid* filter);
+/* node-major xyz; fault flags are local observed hypotheses (0 or 1).
+ * Invalid inputs do not update state or write output. */
+HM_API int hm_hybrid_update(hm_hybrid* filter, const double* positions, size_t positions_count,
+                             const double* residuals, size_t residuals_count,
+                             const unsigned char* fault, size_t fault_count,
+                             double timestamp, hm_hybrid_result* output);
+HM_API int hm_hybrid_predict(const hm_hybrid* filter, size_t excluded_owner,
+                              const double* position, size_t position_count,
+                              double timestamp, hm_rbf_result* output);
 #ifdef __cplusplus
 }
 #endif

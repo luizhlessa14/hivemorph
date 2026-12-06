@@ -33,5 +33,13 @@ int main() {
     for (std::size_t axis=0;axis<3;++axis)
         if (std::abs(a1.mean[axis]-a2.mean[axis])>1e-12 ||
             std::abs(a1.variance[axis]-a2.variance[axis])>1e-12) return 9;
+    RbfField masked(RbfConfig{});
+    if (!masked.add(1,{0,0,0},0,{1,2,99},1) ||
+        !masked.erase_owner_axis(1,2) ||
+        !masked.add_masked(1,{0,0,0},1,{1,2,-99},1,{true,true,false}) ||
+        !masked.predict(0,{0,0,0},1,out)) return 10;
+    if (out.used_axis[0]!=2 || out.used_axis[1]!=2 || out.used_axis[2]!=0 ||
+        std::abs(out.mean[0]-1.)>.01 || std::abs(out.mean[1]-2.)>.01 ||
+        out.mean[2]!=0. || out.variance[2]!=1.) return 11;
     std::cout << "RBF primitive checks passed\n";
 }

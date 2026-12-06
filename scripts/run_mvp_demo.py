@@ -6,12 +6,13 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
-from sim.run_integrated import evaluate
+from sim.run_integrated import evaluate, simulate
+from viz.export_html import export_html
 from telemetry.imu_log import convert, replay_core, write_converted
 from telemetry.synthetic_imu import generate
 
 
-def run(output: Path, *, library=None, seeds=2, agents=4, steps=300):
+def run(output: Path, *, library=None, seeds=2, agents=4, steps=300, include_hybrid=False, replay_enabled=True):
     if not 2 <= seeds <= 20:
         raise ValueError("at least two and at most 20 seeds are required for a session split")
     output.mkdir(parents=True, exist_ok=True)
@@ -49,6 +50,38 @@ def run(output: Path, *, library=None, seeds=2, agents=4, steps=300):
                   "heterogeneous": simulation, "degraded_network": degraded, **attacks}, "telemetry": {"quality": quality, "train_sessions": train_ids,
                   "holdout_sessions": holdout_ids, "core_replay": replay,
                   "note": "Each session is independently replayed with a fresh core; no model is trained across sessions."}}
+    if include_hybrid:
+        # Partial T04 matrix: the current formation has no scouts/followers in
+        # column; its gust result must not be presented as that scenario.
+        configurations = {
+            "healthy": {"scenario": "healthy"},
+            "shear": {"scenario": "wind", "environment": "shear"},
+            "vortex": {"scenario": "wind", "environment": "vortex"},
+            "gust_no_column": {"scenario": "wind", "environment": "gust"},
+            "shear_rotor": {"scenario": "rotor_wind", "environment": "shear"},
+        }
+        if agents > 1:
+            configurations["shear_inverted"] = {"scenario": "wind", "environment": "shear",
+                                                 "attack_count": 1, "attack_type": "inverted"}
+        report["hybrid_scenarios"] = {name: evaluate(seeds=seed_list, library=library, agents=agents,
+            steps=steps, include_hybrid=True, spectral_window=8, **options)
+            for name, options in configurations.items()}
+    if replay_enabled:
+        frames = []
+        options = dict(seed=seed_list[0], use_hive=True, library=library, agents=agents, steps=steps,
+                       visualization_sink=frames.append)
+        if include_hybrid:
+            options.update(scenario="wind", environment="shear", aggregation="hybrid", spectral_window=8)
+            expected = report["hybrid_scenarios"]["shear"]["runs"][0]["hybrid"]
+        else:
+            expected = simulation["runs"][0]["hive"]
+        actual = asdict(simulate(**options))
+        if actual != expected:
+            raise RuntimeError("visualization recording changed simulation metrics")
+        # This is deliberately not called schema 1.0: field grids, anchor
+        # coordinates and authenticated edges are not exported yet.
+        report["replay_trace"] = {"format": "experimental-positions-0", "frames": frames}
+        export_html(report["replay_trace"], output / "replay.html")
     (output / "report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = ["# HiveMorph integrated MVP demo", "", report["warning"], "",
              f"Seeds: {', '.join(map(str, seed_list))}; agents: {agents}; steps: {steps}.", "",
@@ -76,6 +109,18 @@ def run(output: Path, *, library=None, seeds=2, agents=4, steps=300):
                   "Paired regressions, packet counts, complete spectral columns and quarantine flags are in report.json.",
                   "Recovery and failure use illustrative envelopes; see docs/integrated-pipeline.md. "
                   "No guarantee of safety or absence of negative transfer; native state is diagnostic."])
+    if include_hybrid:
+        lines.extend(["", "## Experimental hybrid: partial scenarios", "",
+                      "Gust is not a scout/follower column; no isolated-scout attack is simulated.", "",
+                      "| Scenario | Mode | Trajectory RMSE (m) | Altitude RMSE (m) | Failure rate |",
+                      "|---|---|---:|---:|---:|"])
+        for scenario, result in report["hybrid_scenarios"].items():
+            for mode in ("baseline", "solo", "hive", "hybrid"):
+                row = result["summary"][mode]
+                lines.append(f"| {scenario} | {mode} | {row['trajectory_rmse_m']:.6f} | "
+                             f"{row['altitude_rmse_m']:.6f} | {row['failure_rate']:.1%} |")
+        lines.extend(["", "Partial results; paired regressions and per-receiver suspicions are in report.json.",
+                      "No guarantee of zero negative transfer or Byzantine safety."])
     (output / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return report
 
@@ -87,9 +132,12 @@ def main():
     parser.add_argument("--seeds", type=int, default=2)
     parser.add_argument("--agents", type=int, default=4)
     parser.add_argument("--steps", type=int, default=300)
+    parser.add_argument("--no-replay", action="store_true", help="skip experimental offline position replay")
+    parser.add_argument("--hybrid", action="store_true", help="include the partial spatial-RBF scenario matrix")
     args = parser.parse_args()
     try:
-        run(args.output, library=args.library, seeds=args.seeds, agents=args.agents, steps=args.steps)
+        run(args.output, library=args.library, seeds=args.seeds, agents=args.agents, steps=args.steps,
+            include_hybrid=args.hybrid, replay_enabled=not args.no_replay)
     except (ValueError, RuntimeError, OSError) as exc:
         parser.exit(1, f"demo failed: {exc}\n")
     print(f"Reports: {args.output / 'report.json'} and {args.output / 'report.md'}")

@@ -348,3 +348,203 @@ def spatial_diagnostics(positions, mode, innovation, *, length, radius, min_degr
     if lib.hm_spatial_diagnostics(n, p, 3*n, v, n, z, n, length, radius, min_degree, ctypes.byref(out)) != 1:
         raise ValueError('invalid spatial diagnostic sample')
     return SpatialDiagnostics(out.dirichlet, tuple(out.degree[:n]), tuple(out.divergence[:n]), tuple(out.gamma[:n]))
+
+
+class _HybridOutput(ctypes.Structure):
+    _fields_ = [('samples', ctypes.c_size_t), ('anchors', ctypes.c_size_t)] + [
+        (name, ctypes.c_double * 3) for name in ('largest', 'critical', 'ipr', 'effective')
+    ] + [(name, ctypes.c_double * 96) for name in ('eigenvalues', 'dirichlet')] + [
+        ('regime', ctypes.c_ubyte * 96)
+    ] + [(name, ctypes.c_double * 96) for name in ('prediction', 'variance', 'innovation', 'divergence')] + [
+        ('degree', ctypes.c_double * 32), ('gamma', ctypes.c_double * 32)
+    ] + [(name, ctypes.c_ubyte * 32) for name in ('suspicious', 'pending_scout', 'local_fault')]
+
+
+@dataclass(frozen=True)
+class HybridUpdate:
+    status: int
+    samples: int
+    anchors: int
+    largest: tuple
+    critical: tuple
+    ipr: tuple
+    effective: tuple
+    eigenvalues: tuple
+    dirichlet: tuple
+    regime: tuple
+    prediction: tuple
+    variance: tuple
+    innovation: tuple
+    divergence: tuple
+    degree: tuple
+    gamma: tuple
+    suspicious: tuple
+    pending_scout: tuple
+    local_fault: tuple
+
+
+class _HybridPrediction(ctypes.Structure):
+    _fields_ = [('mean', ctypes.c_double*3), ('variance', ctypes.c_double*3),
+                ('used_axis', ctypes.c_size_t*3), ('active', ctypes.c_size_t)]
+
+
+@dataclass(frozen=True)
+class MaskedRbfPrediction:
+    mean: tuple
+    variance: tuple
+    used_axis: tuple
+    active: int
+
+    @property
+    def used(self):
+        return max(self.used_axis)
+
+
+class SpatialRbfFilter:
+    """Experimental synchronized observations only; not yet a flight controller."""
+    def __init__(self, nodes, window, sigma, *, length=2., radius=4., min_degree=.01, library=None, masked=False):
+        if type(nodes) is not int or type(window) is not int or len(sigma) != 3:
+            raise ValueError('invalid hybrid dimensions')
+        path = Path(library) if library is not None else default_library_path()
+        try:
+            self._lib = ctypes.CDLL(str(path.resolve()))
+        except OSError as exc:
+            raise RuntimeError(f'cannot load core library at {path}; build it with CMake') from exc
+        self._lib.hm_api_version.argtypes = []
+        self._lib.hm_api_version.restype = ctypes.c_int
+        if self._lib.hm_api_version() != 1:
+            raise RuntimeError('unsupported core ABI version')
+        dp = ctypes.POINTER(ctypes.c_double)
+        bp = ctypes.POINTER(ctypes.c_ubyte)
+        self._lib.hm_hybrid_create.argtypes = [ctypes.c_size_t, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                               ctypes.c_double, ctypes.c_double, ctypes.c_double]
+        self._lib.hm_hybrid_create.restype = ctypes.c_void_p
+        self._lib.hm_hybrid_destroy.argtypes = [ctypes.c_void_p]
+        self._lib.hm_hybrid_destroy.restype = None
+        self._lib.hm_hybrid_reset.argtypes = [ctypes.c_void_p]
+        self._lib.hm_hybrid_reset.restype = ctypes.c_int
+        self._lib.hm_hybrid_update.argtypes = [ctypes.c_void_p, dp, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                               bp, ctypes.c_size_t, ctypes.c_double, ctypes.POINTER(_HybridOutput)]
+        self._lib.hm_hybrid_update.restype = ctypes.c_int
+        self._lib.hm_hybrid_predict.argtypes = [ctypes.c_void_p, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                                ctypes.c_double, ctypes.POINTER(_RbfOutput)]
+        self._lib.hm_hybrid_predict.restype = ctypes.c_int
+        self.masked = masked
+        create = self._lib.hm_hybrid_create
+        if masked:
+            create = self._lib.hm_hybrid_create_masked
+            create.argtypes = self._lib.hm_hybrid_create.argtypes
+            create.restype = ctypes.c_void_p
+            self._lib.hm_hybrid_predict_masked.argtypes = [ctypes.c_void_p, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                                           ctypes.c_double, ctypes.POINTER(_HybridPrediction)]
+            self._lib.hm_hybrid_predict_masked.restype = ctypes.c_int
+        self._handle = create(nodes, window, (ctypes.c_double*3)(*sigma), 3, length, radius, min_degree)
+        if not self._handle:
+            raise ValueError('invalid hybrid configuration')
+        self.nodes = nodes
+
+    def _require(self):
+        if not self._handle:
+            raise RuntimeError('hybrid filter is closed')
+        return self._handle
+
+    def update(self, positions, residuals, fault, timestamp):
+        n = self.nodes
+        if (len(positions) != n or len(residuals) != n or len(fault) != n or
+                any(len(row) != 3 for row in (*positions, *residuals)) or
+                any(type(value) is not bool for value in fault)):
+            raise ValueError('invalid hybrid sample dimensions or fault flags')
+        p = (ctypes.c_double*(3*n))(*(x for row in positions for x in row))
+        r = (ctypes.c_double*(3*n))(*(x for row in residuals for x in row))
+        flags = (ctypes.c_ubyte*n)(*fault)
+        out = _HybridOutput()
+        status = self._lib.hm_hybrid_update(self._require(), p, 3*n, r, 3*n, flags, n, timestamp, ctypes.byref(out))
+        if status < 0:
+            raise ValueError('invalid hybrid sample or numerical failure')
+        per_axis = lambda name: tuple(tuple(getattr(out, name)[a*32+k] for k in range(n)) for a in range(3))
+        per_node = lambda name: tuple(tuple(getattr(out, name)[3*i+a] for a in range(3)) for i in range(n))
+        return HybridUpdate(status, out.samples, out.anchors, *(tuple(getattr(out, x)) for x in
+                            ('largest','critical','ipr','effective')),
+                            *(per_axis(x) for x in ('eigenvalues','dirichlet','regime')),
+                            *(per_node(x) for x in ('prediction','variance','innovation','divergence')),
+                            tuple(out.degree[:n]), tuple(out.gamma[:n]), tuple(out.suspicious[:n]),
+                            tuple(out.pending_scout[:n]), tuple(out.local_fault[:n]))
+
+    def predict(self, owner, position, timestamp):
+        if type(owner) is not int or not 0 <= owner < self.nodes or len(position) != 3:
+            raise ValueError('invalid owner or position')
+        if self.masked:
+            out = _HybridPrediction()
+            if self._lib.hm_hybrid_predict_masked(self._require(), owner, (ctypes.c_double*3)(*position),
+                                                   3, timestamp, ctypes.byref(out)) != 1:
+                raise ValueError('invalid hybrid query')
+            return MaskedRbfPrediction(tuple(out.mean), tuple(out.variance), tuple(out.used_axis), out.active)
+        out = _RbfOutput()
+        if self._lib.hm_hybrid_predict(self._require(), owner, (ctypes.c_double*3)(*position),
+                                       3, timestamp, ctypes.byref(out)) != 1:
+            raise ValueError('invalid hybrid query')
+        return RbfPrediction(tuple(out.mean), tuple(out.variance), out.used, out.active)
+
+    def reset(self):
+        self._lib.hm_hybrid_reset(self._require())
+
+    def close(self):
+        handle = getattr(self, '_handle', None)
+        if handle:
+            self._lib.hm_hybrid_destroy(handle)
+            self._handle = None
+
+    def __enter__(self):
+        self._require()
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def __del__(self):
+        self.close()
+
+
+class _MixerOutput(ctypes.Structure):
+    _fields_ = [('environmental_acceleration', ctypes.c_double*3), ('unexplained_torque', ctypes.c_double*3),
+                ('loss_fraction', ctypes.c_double), ('rotor', ctypes.c_size_t),
+                ('fault_suspected', ctypes.c_ubyte), ('explained', ctypes.c_ubyte)]
+
+
+@dataclass(frozen=True)
+class MixerProjection:
+    environmental_acceleration: tuple
+    unexplained_torque: tuple
+    loss_fraction: float
+    rotor: int
+    fault_suspected: bool
+    explained: bool
+
+
+class MixerProjector:
+    """Local observed residual projection, not a reliable fault diagnosis."""
+    def __init__(self, library=None):
+        path = Path(library) if library is not None else default_library_path()
+        try:
+            self._lib = ctypes.CDLL(str(path.resolve()))
+        except OSError as exc:
+            raise RuntimeError(f'cannot load core library at {path}; build it with CMake') from exc
+        self._lib.hm_api_version.argtypes = []
+        self._lib.hm_api_version.restype = ctypes.c_int
+        if self._lib.hm_api_version() != 1:
+            raise RuntimeError('unsupported core ABI version')
+        dp = ctypes.POINTER(ctypes.c_double)
+        self._lib.hm_project_mixer_residual.argtypes = [dp, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                                        dp, ctypes.c_size_t, ctypes.POINTER(_MixerOutput)]
+        self._lib.hm_project_mixer_residual.restype = ctypes.c_int
+
+    def project(self, acceleration, torque, columns):
+        if len(acceleration) != 3 or len(torque) != 3 or len(columns) != 4 or any(len(row) != 6 for row in columns):
+            raise ValueError('invalid mixer dimensions')
+        a, t = (ctypes.c_double*3)(*acceleration), (ctypes.c_double*3)(*torque)
+        c = (ctypes.c_double*24)(*(x for row in columns for x in row))
+        out = _MixerOutput()
+        if self._lib.hm_project_mixer_residual(a, 3, t, 3, c, 24, ctypes.byref(out)) != 1:
+            raise ValueError('invalid mixer observation')
+        return MixerProjection(tuple(out.environmental_acceleration), tuple(out.unexplained_torque),
+                               out.loss_fraction, out.rotor, bool(out.fault_suspected), bool(out.explained))

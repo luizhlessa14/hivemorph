@@ -10,9 +10,10 @@ import random
 import statistics
 from contextlib import ExitStack, closing as _closing
 
-from core.binding import CoreModel
+from core.binding import CoreModel, MixerProjector
 from hive.consensus import HiveNode
-from hive.wind import RobustWindInbox, SpectralWindInbox, encode_masked_wind, encode_spectral_residual
+from hive.wind import (HybridWindInbox, RobustWindInbox, SpectralWindInbox, encode_hybrid_sample,
+                       encode_masked_wind, encode_spectral_residual)
 from hive.protocol import ProtocolError
 from sim.math3d import integrate_quaternion, rotate
 from sim.quad3d import QuadParams, hover_state, step
@@ -81,6 +82,10 @@ class PipelineMetrics:
     final_true_health: tuple
     final_core_latents: tuple
     final_shared_winds: tuple
+    hybrid_windows: int = 0
+    hybrid_ready: int = 0
+    hybrid_predictions: int = 0
+    hybrid_ever_suspicious: tuple = ()
 
 
 def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, agents: int = 4,
@@ -93,7 +98,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
              telemetry_sink=None, max_tilt_deg: float = 25., position_noise: float = 0.002,
              velocity_noise: float = 0.002, attitude_noise: float = 0.0002,
              motor_noise: float = 0.0002, aggregation: str = "robust", spectral_window: int = 16,
-             attack_count: int = 0, attack_type: str = "extreme", environment: str = "uniform") -> PipelineMetrics:
+             attack_count: int = 0, attack_type: str = "extreme", environment: str = "uniform",
+             visualization_sink=None) -> PipelineMetrics:
     """Run simultaneous heterogeneous agents with a shared environmental wind.
 
     The legacy C++ estimator is driven by each local IMU/command as diagnostics;
@@ -103,8 +109,10 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     """
     if type(seed) is not int or type(use_hive) is not bool or type(adaptive) is not bool:
         raise ValueError("seed must be an integer and use_hive/adaptive must be boolean")
-    if aggregation not in ("robust", "spectral"):
-        raise ValueError("aggregation must be robust or spectral")
+    if aggregation not in ("robust", "spectral", "hybrid"):
+        raise ValueError("aggregation must be robust, spectral or hybrid")
+    if aggregation == "hybrid" and spectral_window > 64:
+        raise ValueError("hybrid spectral_window must be at most 64")
     if type(spectral_window) is not int or not 2 <= spectral_window <= 128:
         raise ValueError("spectral_window must be in [2, 128]")
     if use_hive and not adaptive:
@@ -160,6 +168,10 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     inboxes = [RobustWindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id})
                for node in wind_nodes] if use_hive and aggregation == "robust" else []
     spectral_inboxes = [None] * agents
+    hybrid_inboxes = [None] * agents
+    hybrid_observations = [None] * agents
+    hybrid_samples = [None] * agents
+    hybrid_projector = MixerProjector(library) if use_hive and aggregation == "hybrid" else None
     gyro = [tuple(gyro_bias[j] + nav_sensors[i].gauss(0, gyro_noise) for j in range(3)) for i in range(agents)]
     noise_options = dict(position_noise=position_noise, velocity_noise=velocity_noise,
                          attitude_noise=attitude_noise, motor_noise=motor_noise)
@@ -199,6 +211,18 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                 observation, measured_motors = measurements[i]
                 predicted_health = estimators[i].latent(measured_motors, observation.velocity_m_s).local.rotor_efficiency if adaptive else (1.,) * 4
                 wind_est = tuple(wind_nodes[i].latent) if adaptive else (0.,) * 3
+                if aggregation == "hybrid" and use_hive and hybrid_inboxes[i] is not None:
+                    inbox = hybrid_inboxes[i]
+                    # Only measured navigation and the LODO field are used.
+                    if (inbox.last_result is not None and inbox.last_result.gamma[inbox.index] > 0
+                            and tick-inbox.last_processed <= inbox.ttl):
+                        forecast = inbox.predict_future(observation.position_m, observation.velocity_m_s, tick)
+                        if forecast is not None and forecast.used:
+                            inbox.prediction_count += 1
+                            correction = inbox.correction_xy(forecast, wind_est)
+                            wind_est = (wind_est[0]+correction[0], wind_est[1]+correction[1], wind_est[2])
+                            for a in range(2):
+                                inbox.fusion_count[a] += abs(correction[a]) > 1e-12
                 command, saturated = baseline_control(p, observation, gyro[i], predicted_health, wind_est,
                                                       max_tilt_rad=math.radians(max_tilt_deg))
                 before = states[i]
@@ -219,6 +243,20 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                 core_ready[i] = core_result.status == 1
                 if adaptive:
                     estimators[i].update(observation, measured_motors, gyro[i], accel, dt)
+                    if hybrid_projector is not None and estimators[i].residual_ready:
+                        # Build nominal mixer columns from measured motor speeds,
+                        # assumed vehicle parameters and measured attitude only.
+                        matrix = p.allocation_matrix()
+                        columns = []
+                        for rotor, motor in enumerate(measured_motors):
+                            world = rotate(observation.quaternion, (0., 0., p.max_thrust_n*motor*motor/p.mass_kg))
+                            columns.append((*world, *(matrix[a][rotor]*motor*motor for a in (1,2,3))))
+                        projection = hybrid_projector.project(estimators[i].nominal_sample_residual,
+                                                              estimators[i].torque_residual, columns)
+                        hybrid_observations[i] = observation
+                        hybrid_samples[i] = (tuple(max(-5., min(5., v)) for v in projection.environmental_acceleration),
+                                             projection.fault_suspected or not projection.explained or
+                                             estimators[i].fault_suspected or max(estimators[i].loss) > .04)
                     # Only local neural environmental estimates enter the wind node.
                     latent = estimators[i].latent(measured_motors, next_observation.velocity_m_s)
                     wind_nodes[i].adapt_local(list(latent.environment.wind_accel_m_s2))
@@ -252,7 +290,28 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                     est = estimators[sender]
                     valid_z = not (est.fault_suspected or max(est.loss) > 0.04)
                     attacker = tick >= 100 and sender < attack_count
-                    if aggregation == "spectral":
+                    if aggregation == "hybrid":
+                        if agents < 2 or est.calibration_samples < 50:
+                            continue
+                        if hybrid_inboxes[sender] is None:
+                            inbox = HybridWindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id},
+                                own_key=keys[ids[sender]], sigma=tuple(max(.005, v) for v in est.noise_std),
+                                library=library, window=spectral_window, dt=dt, ttl_steps=max(60, max_delay+send_interval))
+                            hybrid_inboxes[sender] = stack.enter_context(_closing(inbox))
+                        if hybrid_samples[sender] is None:
+                            continue
+                        values, projected_fault = hybrid_samples[sender]
+                        if attacker:
+                            values = _attack(values, attack_type, tick, send_interval)
+                            projected_fault = False  # insider may lie about health
+                        try:
+                            frame = encode_hybrid_sample(ids[sender], tick, hybrid_observations[sender].position_m,
+                                                         values, projected_fault, node.confidence, key=keys[ids[sender]])
+                        except ProtocolError:
+                            invalid += 1
+                            continue
+                        hybrid_inboxes[sender].add_local(frame, tick)
+                    elif aggregation == "spectral":
                         # Sigma is calibrated from each receiver's observed residuals,
                         # never from injected simulator noise or true fault/wind.
                         if agents < 2 or est.calibration_samples < 50:
@@ -287,7 +346,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
             for recipient, frame in pending.pop(tick, []):
                 delivered += 1
                 try:
-                    target_inbox = inboxes[recipient] if aggregation == "robust" else spectral_inboxes[recipient]
+                    target_inbox = (inboxes[recipient] if aggregation == "robust" else
+                                    hybrid_inboxes[recipient] if aggregation == "hybrid" else spectral_inboxes[recipient])
                     if target_inbox is None:
                         stale += 1
                         continue
@@ -298,14 +358,28 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                 except ProtocolError:
                     # Malformed, forged, wrong-schema or out-of-range traffic is dropped.
                     invalid += 1
-            active_inboxes = inboxes if aggregation == "robust" else spectral_inboxes
+            active_inboxes = inboxes if aggregation == "robust" else (hybrid_inboxes if aggregation == "hybrid" else spectral_inboxes)
             for i, inbox in enumerate(active_inboxes):
                 if inbox is None:
                     continue
                 est = estimators[i]
                 reliable_z = not (est.fault_suspected or max(est.loss) > 0.04)
                 inbox.fuse(tick, axis_valid=(True, True, reliable_z))
-        active_inboxes = [x for x in (inboxes if aggregation == "robust" else spectral_inboxes) if x is not None]
+            # Outbound-only observer. Ground truth is isolated in the visualization
+            # namespace and is never passed back into the control/fusion pipeline.
+            if visualization_sink is not None and tick % max(1, round(.04/dt)) == 0:
+                visualization_sink({
+                    "time_s": tick*dt,
+                    "measured_positions_m": [list(m[0].position_m) for m in measurements],
+                    "visualization_ground_truth": {"positions_m": [list(s.position_m) for s in states]},
+                    "hybrid_diagnostics": [None if x is None or x.last_result is None else {
+                        "largest": list(x.last_result.largest), "critical": list(x.last_result.critical),
+                        "effective": list(x.last_result.effective), "anchors": x.last_result.anchors,
+                        "regime": [list(a) for a in x.last_result.regime],
+                        "dirichlet": [list(a) for a in x.last_result.dirichlet],
+                    } for x in hybrid_inboxes],
+                })
+        active_inboxes = [x for x in (inboxes if aggregation == "robust" else (hybrid_inboxes if aggregation == "hybrid" else spectral_inboxes)) if x is not None]
         spectral_windows = sum(x.updates for x in spectral_inboxes if x is not None)
         spectral_ready = sum(x.ready for x in spectral_inboxes if x is not None)
         spectral_anomalies = tuple(tuple(x.last_result.anomaly) if x is not None and x.last_result else () for x in spectral_inboxes)
@@ -331,7 +405,11 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                            spectral_windows, spectral_ready, spectral_anomalies, spectral_local_faults, spectral_quarantines, spectral_last,
                            sum(len(x) for x in pending.values()),
                            tuple(est.efficiency() for est in estimators), tuple(final_true_health), final_core,
-                           tuple(tuple(node.latent) for node in wind_nodes))
+                           tuple(tuple(node.latent) for node in wind_nodes),
+                           sum(x.updates for x in hybrid_inboxes if x is not None),
+                           sum(x.ready for x in hybrid_inboxes if x is not None),
+                           sum(x.prediction_count for x in hybrid_inboxes if x is not None),
+                           tuple(tuple(x.ever_suspicious) if x is not None else () for x in hybrid_inboxes))
 
 
 def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, steps=300,
@@ -340,7 +418,7 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
              gyro_noise=0.0005, accel_noise=0.02, gyro_bias=(0.001,-0.001,0.0005),
              accel_bias=(0.02,-0.01,0.03), max_tilt_deg=25., position_noise=0.002,
              velocity_noise=0.002, attitude_noise=0.0002, motor_noise=0.0002,
-             include_spectral=False, spectral_window=16, attack_count=0, attack_type="extreme", environment="uniform") -> dict:
+             include_spectral=False, include_hybrid=False, spectral_window=16, attack_count=0, attack_type="extreme", environment="uniform") -> dict:
     if not seeds or len(seeds) > 20 or len(set(seeds)) != len(seeds) or any(type(s) is not int for s in seeds):
         raise ValueError("seeds must contain 1–20 unique integers")
     if len(seeds)*agents*agents*steps*3 > 3_000_000:
@@ -360,7 +438,9 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
                      "hive": asdict(simulate(**options, use_hive=True))})
         if include_spectral:
             runs[-1]["spectral"] = asdict(simulate(**options, use_hive=True, aggregation="spectral"))
-    modes = ("baseline", "solo", "hive", "spectral") if include_spectral else ("baseline", "solo", "hive")
+        if include_hybrid:
+            runs[-1]["hybrid"] = asdict(simulate(**options, use_hive=True, aggregation="hybrid"))
+    modes = ("baseline", "solo", "hive") + (("spectral",) if include_spectral else ()) + (("hybrid",) if include_hybrid else ())
     summary = {}
     for mode in modes:
         summary[mode] = {name: statistics.mean(run[mode][name] for run in runs)
@@ -372,11 +452,12 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
         summary[mode]["recovered_agents"] = len(recovery_values)
         summary[mode]["total_agents"] = len(runs)*(agents-attack_count)
         summary[mode]["failure_rate"] = sum(run[mode]["unsafe_agents"] for run in runs)/(len(runs)*(agents-attack_count))
+    pairs = (("solo", "baseline"), ("hive", "solo")) + ((("hybrid", "solo"),) if include_hybrid else ())
     summary["paired_regressions"] = {
         mode: {metric: sum(run[mode][metric] > run[reference][metric] + 1e-9 for run in runs)
                for metric in ("trajectory_rmse_m", "altitude_rmse_m", "tilt_rmse_deg", "unsafe_agents")}
-        for mode, reference in (("solo", "baseline"), ("hive", "solo"))}
-    for mode, reference in (("solo", "baseline"), ("hive", "solo")):
+        for mode, reference in pairs}
+    for mode, reference in pairs:
         summary["paired_regressions"][mode]["agent_trajectory_rmse_m"] = sum(
             run[mode]["per_agent_trajectory_rmse_m"][i] > run[reference]["per_agent_trajectory_rmse_m"][i] + 1e-9
             for run in runs for i in range(attack_count, agents))
@@ -397,7 +478,7 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
             "vehicle": asdict(QuadParams()), "settings": {"seeds": seeds, "agents": agents, "steps": steps, "dt": dt, "loss": loss,
                          "max_delay_steps": max_delay, "send_interval_steps": send_interval,
                          "scenario": scenario, "environment": environment, "attack_count": attack_count, "attack_type": attack_type,
-                         "spectral_window": spectral_window, "include_spectral": include_spectral, "max_tilt_deg": max_tilt_deg, "event_step": 100, "fault_agent": fault_agent,
+                         "spectral_window": spectral_window, "include_spectral": include_spectral, "include_hybrid": include_hybrid, "max_tilt_deg": max_tilt_deg, "event_step": 100, "fault_agent": fault_agent,
                          "fault_rotor": fault_rotor, "fault_efficiency": fault_efficiency,
                          "configured_wind_force_n": wind_force, "applied_event_wind_force_n": applied_wind if environment == "uniform" else None,
                          "gyro_noise_std": gyro_noise,
@@ -421,6 +502,7 @@ def main() -> None:
     parser.add_argument("--scenario", choices=("healthy", "rotor", "wind", "rotor_wind", "heterogeneous"), default="heterogeneous")
     parser.add_argument("--environment", choices=("uniform", "shear", "gust", "vortex"), default="uniform")
     parser.add_argument("--spectral", action="store_true")
+    parser.add_argument("--hybrid", action="store_true", help="include experimental spatial-RBF mode")
     parser.add_argument("--spectral-window", type=int, default=16)
     parser.add_argument("--attack-count", type=int, default=0)
     parser.add_argument("--attack-type", choices=("extreme", "inverted", "oscillatory"), default="extreme")
@@ -450,7 +532,7 @@ def main() -> None:
                           gyro_bias=args.gyro_bias, accel_bias=args.accel_bias, max_tilt_deg=args.max_tilt_deg,
                           position_noise=args.position_noise, velocity_noise=args.velocity_noise,
                           attitude_noise=args.attitude_noise, motor_noise=args.motor_noise,
-                          include_spectral=args.spectral, spectral_window=args.spectral_window,
+                          include_spectral=args.spectral, include_hybrid=args.hybrid, spectral_window=args.spectral_window,
                           attack_count=args.attack_count, attack_type=args.attack_type, environment=args.environment)
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))

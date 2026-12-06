@@ -25,6 +25,7 @@ struct RbfConfig {
 struct RbfPrediction {
     Vec3d mean{}, variance{};
     std::size_t used{};
+    std::array<std::size_t,3> used_axis{};
 };
 
 // Cholesky of the top-left n*n symmetric positive definite matrix.
@@ -40,12 +41,18 @@ public:
     // owner is a stable index, not a Byzantine identity.
     bool add(std::size_t owner, const Vec3d& position, double timestamp,
              const Vec3d& residual, double gamma) noexcept;
+    // Axis-invalid entries are absent observations, never numerical zero measurements.
+    bool add_masked(std::size_t owner, const Vec3d& position, double timestamp,
+                    const Vec3d& residual, double gamma, const std::array<bool,3>& valid_axis) noexcept;
+    bool erase_owner_axis(std::size_t owner, std::size_t axis) noexcept;
     // Excludes all anchors from excluded_owner, including from advection estimate.
     bool predict(std::size_t excluded_owner, const Vec3d& position, double timestamp,
                  RbfPrediction& out) const noexcept;
+    // Remove all anchors of a contradicted owner, preserving order.
+    bool erase_owner(std::size_t owner) noexcept;
     std::size_t size() const noexcept { return count_; }
 private:
-    struct Anchor { std::size_t owner{}; Vec3d position{}, residual{}; double t{}, gamma{}; };
+    struct Anchor { std::size_t owner{}; Vec3d position{}, residual{}; double t{}, gamma{}; std::array<bool,3> valid_axis{}; };
     RbfConfig config_;
     std::array<Anchor, kMaxAnchors> anchors_{};
     std::size_t count_{};
