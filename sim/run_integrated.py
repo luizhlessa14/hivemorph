@@ -57,7 +57,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
              adaptive: bool = True, fault_agent: int = 0, fault_rotor: int = 0,
              fault_efficiency: float = 0.6, wind_force=(0.4, -0.2, -0.6),
              gyro_noise: float = 0.0005, accel_noise: float = 0.02,
-             gyro_bias=(0.001, -0.001, 0.0005), accel_bias=(0.02, -0.01, 0.03)) -> PipelineMetrics:
+             gyro_bias=(0.001, -0.001, 0.0005), accel_bias=(0.02, -0.01, 0.03),
+             telemetry_sink=None) -> PipelineMetrics:
     """Run simultaneous heterogeneous agents with a shared environmental wind.
 
     The legacy C++ estimator is driven by each local IMU/command as diagnostics;
@@ -152,6 +153,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                 accel = tuple(result.specific_force_body[j] + accel_bias[j] + rng.gauss(0, accel_noise) for j in range(3))
                 measured_world_specific = rotate(before.quaternion, accel)
                 linear_accel = (measured_world_specific[0], measured_world_specific[1], measured_world_specific[2]-p.gravity_m_s2)
+                if telemetry_sink is not None:
+                    telemetry_sink(tick, ids[i], before.quaternion, before.velocity_m_s, gyro[i], accel, command)
                 core_result = cores[i].update(gyro[i], linear_accel, command, dt)
                 core_invalid += core_result.status == -1
                 core_updates += core_result.status == 1

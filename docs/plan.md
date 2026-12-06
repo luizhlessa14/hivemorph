@@ -43,6 +43,12 @@ The core remains a simplified diagnostic heuristic: it is not a physically calib
 
 The main 3D loop now exposes a typed environmental/local estimator snapshot and reports paired baseline, solo and hive results with per-agent regression, recovery and failure metrics. Existing authentication and sequence checks are exercised through loss, delay and reordering, including invalid and replayed frame rejection. **The no-regression and no-negative-transfer acceptance criteria are not met:** healthy adaptation increases altitude error, and hive increases altitude RMSE under heterogeneous faults in the recorded experiment. See [results, definitions and reproducible commands](integrated-pipeline.md#paired-stage-2-evaluation-reproducible-snapshot). Separation by schema cannot guarantee semantic truth or prevent biased estimates; independent validation and a safe fallback are still needed.
 
+## Integrated MVP stage 3 — read-only telemetry and reproducible demo
+
+**Delivered as an experimental software demonstration**, not a validated operational MVP: `telemetry.imu_log` validates an explicitly unit/frame-tagged offline CSV, converts body specific force to world kinematic acceleration and reports quality per session. `telemetry.synthetic_imu` logs the actual 3D/hive loop; `scripts.run_mvp_demo` runs paired scenarios, verifies separate-session native replay, and writes JSON and Markdown reports. The converter does not decode MAVLink/ULog, connect to a flight stack, synchronize sensors, or infer motor state from commands. See [telemetry](telemetry.md).
+
+Stage 2's no-regression/no-negative-transfer acceptance is still **unmet**. There is no horizontal control, independent real-world validation, secure deployed network, or safety case. The demo reports these limitations; it does not close those acceptance gaps.
+
 ## Phase 3 — Simulation and control research
 
 **Status: initial 3D translational/rotational plant with altitude/attitude PD, bounded mixer, rotor fault, wind and IMU simulation implemented; no validated flight controller or horizontal position controller.** See [3D model](quad3d.md).
@@ -63,7 +69,7 @@ The main 3D loop now exposes a typed environmental/local estimator snapshot and 
 
 ## Phase 5 — Software-in-the-loop integration
 
-**Status: not implemented.**
+**Status: offline explicitly normalized CSV conversion and replay implemented; flight-stack adapter and SITL not implemented.**
 
 - Design a read-only telemetry adapter for a documented flight stack first; validate timestamps, coordinate transforms, units and data provenance. Keep adaptive control disabled.
 - Add offline replay and then isolated SITL with the established baseline. Require an independent supervisor, observable state, hard limits, explicit arming and a demonstrable return to baseline before any simulated output can affect control.

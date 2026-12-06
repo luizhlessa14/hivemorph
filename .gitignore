@@ -4,3 +4,6 @@ __pycache__/
 .venv/
 build/
 *.egg-info/
+
+# Generated integrated demo reports and synthetic data
+/mvp-demo/

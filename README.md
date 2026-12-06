@@ -32,6 +32,8 @@ cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 python -m pytest -v
+python -m ruff check --select E9,F63,F7,F82 .
+python -m pip wheel --no-deps . --wheel-dir build/wheels
 ```
 
 ## Synthetic experiment
@@ -82,6 +84,16 @@ python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --a
 ```
 
 The Linux examples compare baseline, solo-adaptive and hive modes, including single-agent healthy and rotor-fault scenarios. The heterogeneous default uses a shared wind and simulated loss, variable delay and reordering. Only a typed world-frame wind vector is sent; rotor health and the C++ legacy latent remain local. The C++ core supplies diagnostics and a valid-sample broadcast gate, not flight control. HMAC keys are public simulation-only keys. See [the integrated pipeline](docs/integrated-pipeline.md) for semantics, paired healthy/heterogeneous/degraded-network results, and limitations. The current benchmark shows healthy adaptive regression and negative transfer on altitude; neither absence of negative transfer nor flight safety is established.
+
+## Reproducible integrated demo
+
+After the CMake build, run:
+
+```sh
+python -m scripts.run_mvp_demo --library build/libhivemorph_c_api.so --output build/mvp-demo --seeds 2
+```
+
+This runs the paired 3D/C++/authenticated-hive benchmark and records actual simulated IMU-style samples from separate flights. It validates and converts them, replays each into a fresh native core, and writes `report.json`, `report.md`, `synthetic_imu.csv` and `world_telemetry.csv`. It is offline and never connects to hardware. The adapter accepts explicitly normalized FLU/ENU CSV, not raw MAVLink; commands are not assumed to be motor states. See [telemetry](docs/telemetry.md). Healthy regression and negative transfer remain unresolved.
 
 ## Offline telemetry
 

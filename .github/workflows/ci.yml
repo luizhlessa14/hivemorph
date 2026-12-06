@@ -21,6 +21,12 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -e ".[dev]"
 
+      - name: Lint Python correctness
+        run: python -m ruff check --select E9,F63,F7,F82 .
+
+      - name: Build Python wheel
+        run: python -m pip wheel --no-deps . --wheel-dir "$RUNNER_TEMP/wheels"
+
       - name: Build C++ core and C ABI for Python
         run: |
           cmake -S core -B build -DCMAKE_BUILD_TYPE=Release
@@ -41,6 +47,9 @@ jobs:
         run: |
           python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --agents 1 --scenario healthy
           python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 2 --agents 1 --scenario rotor --fault-rotor 0 --fault-efficiency 0.6
+
+      - name: Run integrated MVP demo and telemetry replay
+        run: python -m scripts.run_mvp_demo --library build/libhivemorph_c_api.so --output "$RUNNER_TEMP/mvp-demo" --seeds 2
 
       - name: Run fault-injection benchmark
         run: python sim/run_benchmark.py --scenario rotor_degradation --agents 5 --topology ring --packet-loss 0.3 --delay-steps 2 --authenticated
