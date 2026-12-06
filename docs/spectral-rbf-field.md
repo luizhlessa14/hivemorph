@@ -2,9 +2,10 @@
 
 **Status:** research prototype only. The RBF primitive is not connected to
 `SpectralWindInbox`, the controller, or the authenticated wire protocol. Do not
-use for flight. The requested spatial-temporal spectral classification,
-mixer projection, peer admission, scout cap/confirmation and lookahead control
-are not implemented. No hybrid attack resistance, flight behavior, no-negative-
+use for flight. The requested spatial-temporal spectral classification, peer admission, scout confirmation
+and lookahead control are not implemented. A bounded single-rotor mixer
+projection and separate spatial diagnostics are available as C++ primitives,
+but are not connected to the hive, RBF admission, or controller. No hybrid attack resistance, flight behavior, no-negative-
 transfer guarantee, or no-ground-truth end-to-end test has been established.
 
 The simulator can select `uniform`, `shear`, `gust`, or `vortex` using
@@ -62,3 +63,27 @@ mixer/spectral/gating/admission and bounded lookahead, explicitly test that
 those paths cannot access simulator truth, and only then run paired multi-seed
 benchmarks and report their failures. Remote CI status has not been verified
 for these uncommitted changes.
+
+## Partial mixer and spatial primitives (not yet integrated)
+
+`project_mixer_residual` considers a single-rotor loss using measured torque
+and caller-supplied rotor columns at the observed operating point. It removes
+the corresponding estimated world-acceleration deficit, with ambiguous torque
+or near-identical candidate columns flagged unexplained. The torque-near-zero
+case does not prove absence of fault; external torques, errors in attitude or
+mixer, and multiple failures can still confound it. No rotor truth is an input.
+The core-only test covers ideal cases, not a flight or pipeline guarantee.
+
+`spatial_diagnostics` builds a radius-limited Gaussian affinity, prunes the
+weighted core below the degree floor, computes normalized Laplacian mode
+energy and absolute standardized-innovation difference from the weighted
+neighbor mean. Nodes without retained neighbors receive `gamma=0.35` and
+zero divergence as an unavailable placeholder; that zero is **not** evidence
+of agreement. These are graph diagnostics only: the existing spectral filter
+does not yet use them to classify modes, admit samples, or confirm a scout.
+Caller positions and innovation must be observed and validated. Python/NumPy
+parity tests cover a selected case. With 32 dense nodes, 100 warmups and 4000
+iterations, the standalone graph routine measured mean 6.98 µs and p99 11.90 µs
+in one Release sandbox run (`hivemorph_spatial_tests`); it is not a full hybrid
+tick or a worst-case bound. Its test counted zero ordinary `operator new` calls
+in the measured loop, not a comprehensive allocation audit of the pipeline.

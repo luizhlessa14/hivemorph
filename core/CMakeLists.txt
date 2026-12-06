@@ -9,6 +9,8 @@ add_library(hivemorph_core STATIC
     src/self_model.cpp
     src/spectral_filter.cpp
     src/rbf_field.cpp
+    src/mixer_residual.cpp
+    src/spatial_diagnostics.cpp
 )
 
 target_include_directories(hivemorph_core PUBLIC
@@ -29,6 +31,12 @@ if(BUILD_TESTING)
     add_executable(hivemorph_spectral_tests tests/test_spectral.cpp)
     target_link_libraries(hivemorph_spectral_tests PRIVATE hivemorph_core)
     add_test(NAME hivemorph_spectral_tests COMMAND hivemorph_spectral_tests)
+    add_executable(hivemorph_spatial_tests tests/test_spatial.cpp)
+    target_link_libraries(hivemorph_spatial_tests PRIVATE hivemorph_core)
+    add_test(NAME hivemorph_spatial_tests COMMAND hivemorph_spatial_tests)
+    add_executable(hivemorph_mixer_tests tests/test_mixer_residual.cpp)
+    target_link_libraries(hivemorph_mixer_tests PRIVATE hivemorph_core)
+    add_test(NAME hivemorph_mixer_tests COMMAND hivemorph_mixer_tests)
     add_executable(hivemorph_rbf_tests tests/test_rbf_field.cpp)
     target_link_libraries(hivemorph_rbf_tests PRIVATE hivemorph_core)
     add_test(NAME hivemorph_rbf_tests COMMAND hivemorph_rbf_tests)

@@ -2,6 +2,7 @@
 #include "hivemorph/self_model.hpp"
 #include "hivemorph/spectral_filter.hpp"
 #include "hivemorph/rbf_field.hpp"
+#include "hivemorph/spatial_diagnostics.hpp"
 #include <algorithm>
 #include <cmath>
 #include <new>
@@ -109,5 +110,21 @@ int hm_rbf_predict(const hm_rbf* field, size_t owner, const double* p, size_t np
     std::copy(result.mean.begin(), result.mean.end(), out->mean);
     std::copy(result.variance.begin(), result.variance.end(), out->variance);
     out->used=result.used; out->active=field->value.size(); return HM_UPDATED;
+}
+
+int hm_spatial_diagnostics(size_t n, const double* positions, size_t np, const double* mode, size_t nm,
+                           const double* innovation, size_t ni, double length, double radius,
+                           double min_degree, hm_spatial_result* out) {
+    if (!positions || !mode || !innovation || !out || n<1 || n>HM_SPECTRAL_MAX_N ||
+        np!=3*n || nm!=n || ni!=n) return HM_ERROR;
+    std::array<hivemorph::Vec3d,HM_SPECTRAL_MAX_N> p{};
+    for (size_t i=0;i<n;++i) for (size_t j=0;j<3;++j) p[i][j]=positions[3*i+j];
+    hivemorph::SpatialResult r{};
+    if (!hivemorph::spatial_diagnostics(n,p.data(),mode,innovation,length,radius,min_degree,r)) return HM_INVALID_SAMPLE;
+    out->dirichlet=r.dirichlet;
+    std::copy(r.degree.begin(),r.degree.end(),out->degree);
+    std::copy(r.divergence.begin(),r.divergence.end(),out->divergence);
+    std::copy(r.gamma.begin(),r.gamma.end(),out->gamma);
+    return HM_UPDATED;
 }
 }

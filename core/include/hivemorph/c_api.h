@@ -50,6 +50,14 @@ HM_API int hm_rbf_add(hm_rbf* field, size_t owner, const double* position, size_
                       double timestamp, const double* residual, size_t residual_count, double gamma);
 HM_API int hm_rbf_predict(const hm_rbf* field, size_t excluded_owner, const double* position,
                           size_t position_count, double timestamp, hm_rbf_result* output);
+/* Standalone graph diagnostic, not an integrated classifier or admission policy. */
+typedef struct hm_spatial_result {
+    double dirichlet, degree[HM_SPECTRAL_MAX_N], divergence[HM_SPECTRAL_MAX_N], gamma[HM_SPECTRAL_MAX_N];
+} hm_spatial_result;
+HM_API int hm_spatial_diagnostics(size_t nodes, const double* positions, size_t positions_count,
+                                  const double* mode, size_t mode_count,
+                                  const double* innovation, size_t innovation_count,
+                                  double length, double radius, double min_degree, hm_spatial_result* output);
 #ifdef __cplusplus
 }
 #endif

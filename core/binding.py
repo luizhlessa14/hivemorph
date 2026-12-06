@@ -270,3 +270,44 @@ class RbfField:
 
     def __del__(self):
         self.close()
+
+
+@dataclass(frozen=True)
+class SpatialDiagnostics:
+    dirichlet: float
+    degree: tuple
+    divergence: tuple
+    gamma: tuple
+
+
+class _SpatialOutput(ctypes.Structure):
+    _fields_ = [('dirichlet', ctypes.c_double), ('degree', ctypes.c_double * 32),
+                ('divergence', ctypes.c_double * 32), ('gamma', ctypes.c_double * 32)]
+
+
+def spatial_diagnostics(positions, mode, innovation, *, length, radius, min_degree, library=None):
+    """Standalone spatial diagnostics; does not classify or admit anchors."""
+    n = len(positions)
+    if not 1 <= n <= 32 or len(mode) != n or len(innovation) != n or any(len(p) != 3 for p in positions):
+        raise ValueError('invalid spatial diagnostic dimensions')
+    path = Path(library) if library is not None else default_library_path()
+    try:
+        lib = ctypes.CDLL(str(path.resolve()))
+    except OSError as exc:
+        raise RuntimeError(f'cannot load core library at {path}; build it with CMake') from exc
+    lib.hm_api_version.argtypes = []
+    lib.hm_api_version.restype = ctypes.c_int
+    if lib.hm_api_version() != 1:
+        raise RuntimeError('unsupported core ABI version')
+    dp = ctypes.POINTER(ctypes.c_double)
+    lib.hm_spatial_diagnostics.argtypes = [ctypes.c_size_t, dp, ctypes.c_size_t, dp, ctypes.c_size_t,
+                                           dp, ctypes.c_size_t, ctypes.c_double, ctypes.c_double,
+                                           ctypes.c_double, ctypes.POINTER(_SpatialOutput)]
+    lib.hm_spatial_diagnostics.restype = ctypes.c_int
+    p = (ctypes.c_double * (3*n))(*(x for point in positions for x in point))
+    v = (ctypes.c_double * n)(*mode)
+    z = (ctypes.c_double * n)(*innovation)
+    out = _SpatialOutput()
+    if lib.hm_spatial_diagnostics(n, p, 3*n, v, n, z, n, length, radius, min_degree, ctypes.byref(out)) != 1:
+        raise ValueError('invalid spatial diagnostic sample')
+    return SpatialDiagnostics(out.dirichlet, tuple(out.degree[:n]), tuple(out.divergence[:n]), tuple(out.gamma[:n]))
