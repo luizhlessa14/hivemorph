@@ -36,6 +36,9 @@ jobs:
       - name: Run paired batch evaluation with sensor bias and model mismatch
         run: python -m sim.evaluate --seeds 2 --efficiencies 0.4 1.0 --accel-bias -0.5 --wind-force -0.5 --assumed-mass 1.1
 
+      - name: Run 3D quadrotor benchmark
+        run: python -m sim.run_quad3d --seeds 2
+
       - name: Export and evaluate synthetic telemetry
         run: |
           python -m telemetry.from_sim "$RUNNER_TEMP/hivemorph-telemetry.csv" --fault-time 1

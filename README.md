@@ -13,10 +13,11 @@ HiveMorph is an **early research prototype** exploring local adaptation and shar
 - A synthetic vector experiment comparing local learning, unrestricted in-memory sharing and an optional selective-sharing heuristic across shared or heterogeneous targets.
 - A parameterized vertical dynamics experiment with motor lag, drag, rotor efficiency loss, vertical wind, acceleration bias and optional mismatch between true and assumed vehicle parameters. It compares baseline, aggregate-adaptive and online neural residual controllers. It does not integrate the hive or C++ estimator.
 - A dependency-free, online-trained two-input multilayer perceptron for this experiment, and a batch evaluation program for multiple seeds and fault levels.
+- An initial 3D rigid-body quadrotor simulator with an experimental attitude/altitude controller and hybrid rotor/wind residual estimator. It is not validated for flight and does not control horizontal position.
 - An offline CSV telemetry validator and time-split neural residual evaluation, with a synthetic telemetry export.
 - Automated tests for both implementations and the vertical experiment.
 
-The C++ and Python implementations are independent; no binding, transport, or flight-stack integration connects them. There is no MAVLink bridge, SITL integration, embedded neural inference, real-world fault identification, rotational model, or physics-based multi-agent simulator yet. See [the development plan](docs/plan.md).
+The C++ and Python implementations are independent; no binding, transport, or flight-stack integration connects them. There is no MAVLink bridge, SITL integration, embedded neural inference, validated real-world fault identification, a validated flight controller, or a physics-based multi-agent simulator yet. See [the development plan](docs/plan.md).
 
 ## Getting started
 
@@ -62,6 +63,14 @@ python -m sim.evaluate --seeds 5 --efficiencies 0.4 0.7 1.0
 ```
 
 Results are descriptive, not a safety or statistical certification. In particular, the no-fault case can expose harm from noisy adaptation.
+
+## 3D quadrotor experiment
+
+```sh
+python -m sim.run_quad3d --seeds 5
+```
+
+The simulation compares baseline and experimental adaptive attitude/altitude control under healthy, wind, rotor-fault and combined scenarios. Horizontal position is uncontrolled; even adaptive runs can drift outside the illustrative envelope. See [3D model details and limitations](docs/quad3d.md).
 
 ## Offline telemetry
 

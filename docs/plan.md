@@ -26,7 +26,7 @@ The phases below are ordered by dependencies. Work within a phase may proceed in
 
 ## Phase 2 — Physical model and estimators
 
-**Status: one-dimensional research model and small online MLP implemented, not validated.** Wind, sensor bias and parameter mismatch expose non-identifiability; see [vertical model](vertical-model.md).
+**Status: experimental 1D and 3D rigid-body models, plus online residual MLPs, implemented but not independently validated.** The 3D estimator combines a single-rotor torque hypothesis with neural residual predictions; its separation is not generally identifiable. See [vertical model](vertical-model.md) and [3D model](quad3d.md).
 
 - Define a dimensionally consistent rigid-body model with motor geometry, inertia, thrust curves, actuator delay and documented sensor models. Identify parameters from data and measure uncertainty; establish what can and cannot be inferred from available observations.
 - Develop interpretable baseline estimators and neural alternatives; separate environmental disturbances from vehicle-specific damage. Define input normalization, training and inference bounds, failure behavior and model/version compatibility.
@@ -35,7 +35,7 @@ The phases below are ordered by dependencies. Work within a phase may proceed in
 
 ## Phase 3 — Simulation and control research
 
-**Status: 1D vertical simulation only; no attitude dynamics or validated flight controller.**
+**Status: initial 3D translational/rotational plant with altitude/attitude PD, bounded mixer, rotor fault, wind and IMU simulation implemented; no validated flight controller or horizontal position controller.** See [3D model](quad3d.md).
 
 - Add 3D translational and rotational dynamics, actuator limits, inertia coupling, gravity and sensor frames; validate numerical integration and physics against analytical cases and independent simulators/data.
 - Add reproducible scenarios for heterogeneous vehicles, actuator faults, environmental changes, latency, dropouts and parameter uncertainty. Include adverse and no-fault cases; record seeds and configurations.
