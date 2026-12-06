@@ -142,7 +142,8 @@ def test_core_time_step_boundaries_and_local_extremes(core_library):
 def test_integrated_baseline_healthy_vs_single_rotor_fault(core_library, rotor):
     options = dict(seed=11, library=core_library, agents=1, steps=180, use_hive=False,
                    adaptive=False, gyro_noise=0.0, accel_noise=0.0,
-                   gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.), fault_rotor=rotor)
+                   gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.), fault_rotor=rotor,
+                   position_noise=0., velocity_noise=0., attitude_noise=0., motor_noise=0.)
     healthy = simulate(**options, scenario="healthy")
     fault = simulate(**options, scenario="rotor", fault_efficiency=0.6)
     assert healthy.altitude_rmse_m == pytest.approx(0, abs=1e-9)
@@ -239,10 +240,10 @@ def test_residual_latent_scopes_are_explicit():
 
 def test_pipeline_drops_forged_and_replayed_frames(core_library, monkeypatch):
     import sim.run_integrated as pipeline
-    original = pipeline.encode_wind
+    original = pipeline.encode_masked_wind
     cache = {}
-    def corrupted_then_replayed(sender, sequence, wind, confidence, *, key):
-        frame = original(sender, sequence, wind, confidence, key=key)
+    def corrupted_then_replayed(sender, sequence, wind, confidence, *, key, axis_valid):
+        frame = original(sender, sequence, wind, confidence, key=key, axis_valid=axis_valid)
         if sequence == 5:
             return frame[:-1] + bytes([frame[-1] ^ 1])
         if sequence == 20:
@@ -252,7 +253,7 @@ def test_pipeline_drops_forged_and_replayed_frames(core_library, monkeypatch):
         if sequence == 15:
             return cache[sender]
         return frame
-    monkeypatch.setattr(pipeline, 'encode_wind', corrupted_then_replayed)
+    monkeypatch.setattr(pipeline, 'encode_masked_wind', corrupted_then_replayed)
     result = pipeline.simulate(seed=1, use_hive=True, library=core_library, agents=2,
                                steps=120, loss=0, max_delay=0)
     assert result.messages_invalid == 4
@@ -265,7 +266,8 @@ def test_pipeline_drops_forged_and_replayed_frames(core_library, monkeypatch):
 def test_recovery_failure_metrics_and_regressions_are_visible(core_library):
     healthy = evaluate(seeds=[0, 1], library=core_library, agents=2, steps=160,
                        scenario='healthy', gyro_noise=0., accel_noise=0.,
-                       gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.))
+                       gyro_bias=(0., 0., 0.), accel_bias=(0., 0., 0.),
+                       position_noise=0., velocity_noise=0., attitude_noise=0., motor_noise=0.)
     base = healthy['summary']['baseline']
     assert base['trajectory_rmse_m'] == pytest.approx(0., abs=1e-9)
     assert base['recovered_agents'] == base['total_agents'] == 4
@@ -278,5 +280,169 @@ def test_recovery_failure_metrics_and_regressions_are_visible(core_library):
     assert r['hive']['agent_trajectory_rmse_m'] == expected
     failed = simulate(seed=0, library=core_library, agents=1, steps=300,
                       scenario='rotor', adaptive=False, use_hive=False)
-    assert failed.unsafe_agents == 1
     assert failed.per_agent_recovery_s == (None,)
+    assert failed.trajectory_rmse_m > 0.5
+
+
+def test_horizontal_position_cascade_yaw_and_tilt_saturation():
+    from dataclasses import replace
+    from sim.quad3d import QuadParams, hover_state
+    from sim.quad3d_control import desired_horizontal_attitude
+    from sim.math3d import rotate
+    p = QuadParams()
+    state = replace(hover_state(p), position_m=(1., 0., 1.))
+    roll, pitch = desired_horizontal_attitude(state)
+    assert abs(roll) < 1e-12 and pitch < 0  # tilt to accelerate toward origin
+    yaw = math.pi/2
+    turned = replace(state, quaternion=(math.cos(yaw/2), 0., 0., math.sin(yaw/2)))
+    roll2, pitch2 = desired_horizontal_attitude(turned)
+    assert roll2 < 0 and abs(pitch2) < 1e-12
+    roll3, pitch3 = desired_horizontal_attitude(replace(state, position_m=(100., 100., 1.)),
+                                                max_tilt_rad=0.2)
+    q = (math.cos(roll3/2)*math.cos(pitch3/2), math.sin(roll3/2)*math.cos(pitch3/2),
+         math.cos(roll3/2)*math.sin(pitch3/2), -math.sin(roll3/2)*math.sin(pitch3/2))
+    assert math.acos(rotate(q, (0., 0., 1.))[2]) <= .2 + 1e-12
+    assert desired_horizontal_attitude(state, (.5, 0., 0.))[1] < pitch
+    with pytest.raises(ValueError):
+        desired_horizontal_attitude(state, max_tilt_rad=1.0)
+
+
+def test_residual_nominal_calibration_hysteresis_and_leakage():
+    from sim.quad3d import QuadParams, hover_state
+    from sim.quad3d_control import ResidualEstimator3D
+    p = QuadParams()
+    state = hover_state(p)
+    est = ResidualEstimator3D(p, 7)
+    def sample(z):
+        est.update(state, state.motor_speed, (0., 0., 0.), (0., 0., p.gravity_m_s2 + z), .02)
+    for i in range(100):
+        sample(.02 + (.01 if i % 2 else -.01))
+    assert est.calibration_samples == 50 and not est.active[2]
+    assert est.output == [0., 0., 0.]
+    assert est.noise_std[2] > 0
+    for _ in range(100):
+        sample(.42)
+    assert est.active[2] and est.output[2] > .2
+    for _ in range(250):
+        sample(.02)
+    assert not est.active[2] and abs(est.output[2]) < .001
+
+
+def test_robust_swarm_outlier_vertical_gate_and_ttl():
+    from hive.wind import RobustWindInbox, encode_masked_wind
+    keys = {s: bytes([i])*32 for i, s in enumerate(('a', 'b', 'c'), 1)}
+    node = HiveNode('receiver', [0., 0., 0.])
+    inbox = RobustWindInbox(node, peer_keys=keys, ttl_steps=5)
+    def frame(sender, seq, values, mask=(True, True, True)):
+        return encode_masked_wind(sender, seq, values, .8, key=keys[sender], axis_valid=mask)
+    assert inbox.receive(frame('a', 1, (.2, .2, .01)), now=1)
+    assert inbox.receive(frame('b', 1, (.2, .2, .01)), now=1)
+    assert inbox.receive(frame('c', 1, (4., 4., 4.), (True, True, False)), now=1)
+    inbox.fuse(1)
+    assert 0 < node.latent[0] < .1 and 0 < node.latent[1] < .1
+    assert node.latent[2] == 0  # one masked peer blocks vertical quorum
+    assert not inbox.receive(frame('a', 1, (.2, .2, .01)), now=1)
+    assert inbox.receive(frame('c', 2, (.2, .2, .01)), now=2)
+    before = tuple(node.latent)
+    inbox.fuse(2)
+    assert node.latent[2] > 0
+    assert inbox.fusion_count[2] == 1
+    inbox.fuse(10)  # expired peers cannot contribute
+    assert node.latent[2] > before[2]
+    assert inbox.fusion_count[2] == 1
+    with pytest.raises(ProtocolError):
+        inbox.receive(frame('a', 20, (.2, .2, .01)), now=10)
+
+
+def test_integrated_components_see_observations_not_wind_or_rotor_truth(core_library, monkeypatch):
+    import sim.run_integrated as pipeline
+    from sim.quad3d_control import KinematicMeasurement, ResidualEstimator3D
+    real_control, real_update, real_encode = pipeline.baseline_control, ResidualEstimator3D.update, pipeline.encode_masked_wind
+    calls = {'control': 0, 'estimator': 0, 'packet': 0}
+    def control(params, obs, gyro, efficiency, wind, **kwargs):
+        assert type(obs) is KinematicMeasurement
+        assert not hasattr(obs, 'wind_force_world') and not hasattr(obs, 'true_health')
+        assert not hasattr(obs, 'efficiency') and not hasattr(obs, 'rotor_efficiency')
+        calls['control'] += 1
+        return real_control(params, obs, gyro, efficiency, wind, **kwargs)
+    def update(self, obs, motors, gyro, accel, dt):
+        assert type(obs) is KinematicMeasurement
+        assert not hasattr(obs, 'wind_force_world') and not hasattr(obs, 'true_health')
+        calls['estimator'] += 1
+        return real_update(self, obs, motors, gyro, accel, dt)
+    def encode(sender, sequence, wind, confidence, *, key, axis_valid):
+        assert len(wind) == 3 and len(axis_valid) == 3
+        calls['packet'] += 1
+        return real_encode(sender, sequence, wind, confidence, key=key, axis_valid=axis_valid)
+    monkeypatch.setattr(pipeline, 'baseline_control', control)
+    monkeypatch.setattr(ResidualEstimator3D, 'update', update)
+    monkeypatch.setattr(pipeline, 'encode_masked_wind', encode)
+    pipeline.simulate(seed=0, use_hive=True, library=core_library, agents=4, steps=120)
+    assert all(n > 0 for n in calls.values())
+
+
+def test_vertical_gate_does_not_encode_masked_value():
+    from hive.wind import ROBUST_WIND_SCHEMA, encode_masked_wind
+    from hive.consensus import dequantize_latent
+    key = bytes(range(32))
+    frame = encode_masked_wind('peer', 1, (.4, -.1, -3.5), .8,
+                               key=key, axis_valid=(True, True, False))
+    message, _ = verify_authenticated(frame, keys={'peer': key})
+    decoded = dequantize_latent(message.packet)
+    assert message.schema == ROBUST_WIND_SCHEMA
+    assert decoded[2] == 0 and decoded[5] == 0
+
+
+def test_healthy_adaptation_falls_back_to_baseline(core_library):
+    result = evaluate(seeds=[0, 1, 2], library=core_library, scenario='healthy', agents=4)
+    for run in result['runs']:
+        for metric in ('altitude_rmse_m', 'trajectory_rmse_m'):
+            assert run['solo'][metric] == pytest.approx(run['baseline'][metric], abs=1e-12)
+            assert run['hive'][metric] == pytest.approx(run['baseline'][metric], abs=1e-12)
+
+
+def test_fault_evidence_masks_vertical_transmissions(core_library, monkeypatch):
+    import sim.run_integrated as pipeline
+    from hive.consensus import dequantize_latent
+    original = pipeline.encode_masked_wind
+    observed = []
+    def capture(sender, sequence, wind, confidence, *, key, axis_valid):
+        frame = original(sender, sequence, wind, confidence, key=key, axis_valid=axis_valid)
+        message, _ = verify_authenticated(frame, keys={sender: key})
+        observed.append((sender, sequence, axis_valid, dequantize_latent(message.packet)))
+        return frame
+    monkeypatch.setattr(pipeline, 'encode_masked_wind', capture)
+    metrics = pipeline.simulate(seed=0, use_hive=True, library=core_library, agents=4,
+                                steps=200, scenario='heterogeneous')
+    assert metrics.messages_z_masked > 0
+    gated = [(sender, vector) for sender, tick, mask, vector in observed if tick >= 120 and not mask[2]]
+    assert len({sender for sender, _ in gated}) >= 2
+    assert all(vector[2] == 0 and vector[5] == 0 for _, vector in gated)
+
+
+def test_paired_horizontal_recovery_and_nominal_fallback(core_library):
+    result = evaluate(seeds=[0, 1], library=core_library, agents=4, scenario='heterogeneous')
+    assert result['summary']['solo']['recovered_agents'] > 0
+    assert result['summary']['hive']['recovered_agents'] > 0
+    assert result['summary']['solo']['trajectory_rmse_m'] < result['summary']['baseline']['trajectory_rmse_m']
+    assert result['summary']['hive']['trajectory_rmse_m'] < result['summary']['baseline']['trajectory_rmse_m']
+    assert all(run['hive']['axis_fusions'][0] > 0 and run['hive']['axis_fusions'][1] > 0
+               for run in result['runs'])
+
+
+def test_navigation_observations_are_noisy_deterministic_and_bounded():
+    import random
+    from sim.quad3d import QuadParams, hover_state
+    from sim.run_integrated import sample_navigation
+    p = QuadParams()
+    state = hover_state(p)
+    noise = dict(position_noise=.002, velocity_noise=.002, attitude_noise=.0002, motor_noise=.0002)
+    obs, motors = sample_navigation(state, random.Random(7), **noise)
+    assert (obs, motors) == sample_navigation(state, random.Random(7), **noise)
+    assert obs.position_m != state.position_m
+    assert obs.velocity_m_s != state.velocity_m_s
+    assert obs.quaternion != state.quaternion
+    assert motors != state.motor_speed and all(0 <= m <= 1 for m in motors)
+    assert sum(x*x for x in obs.quaternion) == pytest.approx(1., abs=1e-12)
+    with pytest.raises(ValueError):
+        simulate(seed=0, use_hive=False, position_noise=-1.)

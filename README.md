@@ -13,7 +13,7 @@ HiveMorph is an **early research prototype** exploring local adaptation and shar
 - A synthetic vector experiment comparing local learning, unrestricted in-memory sharing and an optional selective-sharing heuristic across shared or heterogeneous targets.
 - A parameterized vertical dynamics experiment with motor lag, drag, rotor efficiency loss, vertical wind, acceleration bias and optional mismatch between true and assumed vehicle parameters. It compares baseline, aggregate-adaptive and online neural residual controllers. It does not integrate the hive or C++ estimator.
 - A dependency-free, online-trained two-input multilayer perceptron for this experiment, and a batch evaluation program for multiple seeds and fault levels.
-- An initial 3D rigid-body quadrotor simulator with an experimental attitude/altitude controller and hybrid rotor/wind residual estimator. It is not validated for flight and does not control horizontal position.
+- An initial 3D rigid-body quadrotor simulator with an experimental attitude/altitude controller and hybrid rotor/wind residual estimator. It includes experimental horizontal position feedback but is not validated for flight.
 - An offline CSV telemetry validator and time-split neural residual evaluation, with a synthetic telemetry export.
 - An integrated simulation connecting the C++ estimator through a C ABI, multi-agent 3D physics and authenticated environmental-only hive frames over simulated lossy/reordering links.
 - Automated tests for both implementations and the vertical experiment.
@@ -73,7 +73,7 @@ Results are descriptive, not a safety or statistical certification. In particula
 python -m sim.run_quad3d --seeds 5
 ```
 
-The simulation compares baseline and experimental adaptive attitude/altitude control under healthy, wind, rotor-fault and combined scenarios. Horizontal position is uncontrolled; even adaptive runs can drift outside the illustrative envelope. See [3D model details and limitations](docs/quad3d.md).
+The simulation compares baseline and experimental adaptive attitude/altitude control under healthy, wind, rotor-fault and combined scenarios. Horizontal position feedback uses idealized position and velocity measurements; runs can still leave the illustrative envelope. See [3D model details and limitations](docs/quad3d.md).
 
 ## Integrated multi-agent simulation
 
@@ -83,7 +83,7 @@ python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --a
 python -m sim.run_integrated --library build/libhivemorph_c_api.so --seeds 5 --agents 1 --scenario rotor --fault-rotor 0
 ```
 
-The Linux examples compare baseline, solo-adaptive and hive modes, including single-agent healthy and rotor-fault scenarios. The heterogeneous default uses a shared wind and simulated loss, variable delay and reordering. Only a typed world-frame wind vector is sent; rotor health and the C++ legacy latent remain local. The C++ core supplies diagnostics and a valid-sample broadcast gate, not flight control. HMAC keys are public simulation-only keys. See [the integrated pipeline](docs/integrated-pipeline.md) for semantics, paired healthy/heterogeneous/degraded-network results, and limitations. The current benchmark shows healthy adaptive regression and negative transfer on altitude; neither absence of negative transfer nor flight safety is established.
+The Linux examples compare baseline, solo-adaptive and hive modes, including single-agent healthy and rotor-fault scenarios. The heterogeneous default uses a shared wind and simulated loss, variable delay and reordering. Only a typed world-frame wind vector is sent; rotor health and the C++ legacy latent remain local. The C++ core supplies diagnostics and a valid-sample broadcast gate, not flight control. HMAC keys are public simulation-only keys. See [the integrated pipeline](docs/integrated-pipeline.md) for semantics, paired healthy/heterogeneous/degraded-network results, and limitations. In the current paired benchmark healthy fallback removes the observed nominal regression, while a smaller altitude regression remains under heterogeneous faults; neither absence of negative transfer nor flight safety is established.
 
 ## Reproducible integrated demo
 

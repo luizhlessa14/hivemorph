@@ -102,10 +102,10 @@ def test_simulation_reproducible_and_all_rotors_supported():
         assert result.detected_rotor == rotor
 
 
-def test_healthy_bias_can_make_adaptation_worse():
+def test_healthy_bias_does_not_trigger_adaptation_after_calibration():
     base = simulate(scenario="healthy",seed=0,adaptive=False,duration=4)
     adaptive = simulate(scenario="healthy",seed=0,adaptive=True,duration=4)
-    assert adaptive.altitude_rmse_m > base.altitude_rmse_m
+    assert adaptive.altitude_rmse_m == pytest.approx(base.altitude_rmse_m, abs=1e-9)
     assert adaptive.detected_rotor is None
 
 
@@ -166,7 +166,9 @@ def test_imu_bias_has_effect_in_healthy_scenario():
     biased = simulate(scenario="healthy",seed=0,adaptive=True,duration=4,
                       accel_bias=(0.,0.,-1.),gyro_bias=(0.,0.,0.),gyro_noise=0.,accel_noise=0.)
     assert unbiased.altitude_rmse_m < 1e-10
-    assert biased.altitude_rmse_m > 0.05
+    # A constant bias present during nominal calibration is absorbed by the
+    # estimated offset; this does not validate bias changes after calibration.
+    assert biased.altitude_rmse_m < 1e-9
     assert biased.detected_rotor is None
 
 

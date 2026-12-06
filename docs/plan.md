@@ -41,17 +41,17 @@ The core remains a simplified diagnostic heuristic: it is not a physically calib
 
 ## Integrated MVP stage 2 — authenticated multi-agent experiment
 
-The main 3D loop now exposes a typed environmental/local estimator snapshot and reports paired baseline, solo and hive results with per-agent regression, recovery and failure metrics. Existing authentication and sequence checks are exercised through loss, delay and reordering, including invalid and replayed frame rejection. **The no-regression and no-negative-transfer acceptance criteria are not met:** healthy adaptation increases altitude error, and hive increases altitude RMSE under heterogeneous faults in the recorded experiment. See [results, definitions and reproducible commands](integrated-pipeline.md#paired-stage-2-evaluation-reproducible-snapshot). Separation by schema cannot guarantee semantic truth or prevent biased estimates; independent validation and a safe fallback are still needed.
+The main 3D loop now exposes a typed environmental/local estimator snapshot and reports paired baseline, solo and hive results with per-agent regression, recovery and failure metrics. Existing authentication and sequence checks are exercised through loss, delay and reordering, including invalid and replayed frame rejection. The previous controller showed both healthy regression and negative transfer. The updated cascade/deadzone eliminates the measured healthy regression in the benchmark, but **the no-negative-transfer criterion remains unmet** under heterogeneous faults. See [results, definitions and reproducible commands](integrated-pipeline.md#paired-stage-2-evaluation-reproducible-snapshot). Separation by schema cannot guarantee semantic truth or prevent biased estimates; independent validation and a safe fallback are still needed.
 
 ## Integrated MVP stage 3 — read-only telemetry and reproducible demo
 
 **Delivered as an experimental software demonstration**, not a validated operational MVP: `telemetry.imu_log` validates an explicitly unit/frame-tagged offline CSV, converts body specific force to world kinematic acceleration and reports quality per session. `telemetry.synthetic_imu` logs the actual 3D/hive loop; `scripts.run_mvp_demo` runs paired scenarios, verifies separate-session native replay, and writes JSON and Markdown reports. The converter does not decode MAVLink/ULog, connect to a flight stack, synchronize sensors, or infer motor state from commands. See [telemetry](telemetry.md).
 
-Stage 2's no-regression/no-negative-transfer acceptance is still **unmet**. There is no horizontal control, independent real-world validation, secure deployed network, or safety case. The demo reports these limitations; it does not close those acceptance gaps.
+Stage 2's no-regression/no-negative-transfer acceptance is still **unmet**. Horizontal control is experimental and relies on simplified simulated noisy measurements; there is no independent real-world validation, secure deployed network, or safety case. The demo reports these limitations; it does not close those acceptance gaps.
 
 ## Phase 3 — Simulation and control research
 
-**Status: initial 3D translational/rotational plant with altitude/attitude PD, bounded mixer, rotor fault, wind and IMU simulation implemented; no validated flight controller or horizontal position controller.** See [3D model](quad3d.md).
+**Status: initial 3D translational/rotational plant with altitude/attitude PD, bounded mixer, rotor fault, wind and IMU simulation implemented; experimental horizontal position feedback, but no validated flight controller.** See [3D model](quad3d.md).
 
 - Add 3D translational and rotational dynamics, actuator limits, inertia coupling, gravity and sensor frames; validate numerical integration and physics against analytical cases and independent simulators/data.
 - Add reproducible scenarios for heterogeneous vehicles, actuator faults, environmental changes, latency, dropouts and parameter uncertainty. Include adverse and no-fault cases; record seeds and configurations.
@@ -62,7 +62,7 @@ Stage 2's no-regression/no-negative-transfer acceptance is still **unmet**. Ther
 
 **Status: experimental binary codec, optional HMAC envelope and in-memory mesh; an integrated 3D benchmark exchanges typed environmental-only states across heterogeneous agents with variable delay, loss and reordering.** See [integrated pipeline](integrated-pipeline.md). Selective fusion is a heuristic that can worsen results; see [protocol](protocol.md), [security](security.md) and [hive evaluation](hive-evaluation.md).
 
-- Implemented for the integrated prototype: schema 2 carries only world-frame environmental acceleration, while rotor and legacy C++ states remain local. Further define validated, unit-aware latent semantics and compatibility rules; distinguish shareable environment estimates from vehicle-specific state. Test heterogeneity, poisoning and negative transfer.
+- Implemented for the integrated prototype: schema 3 carries world-frame environmental acceleration with per-axis validity, while rotor and legacy C++ states remain local. Further define validated, unit-aware latent semantics and compatibility rules; distinguish shareable environment estimates from vehicle-specific state. Test heterogeneity, poisoning and negative transfer.
 - Specify session and restart semantics, durable replay protection, transport, discovery, fragmentation, flow control and bandwidth limits. Simulate variable latency, reordering, losses, churn and partitions.
 - Independently review the threat model, authenticated sessions, identity, authorization and key provisioning/rotation/revocation. HMAC alone is not a secure mesh; simulation keys are public.
 - **Exit:** protocol interoperability and adversarial tests, bounded-resource benchmarks, independently reviewed security and evidence that rejected or unavailable peers fail safely under the intended use.

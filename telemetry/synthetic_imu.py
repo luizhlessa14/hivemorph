@@ -13,8 +13,8 @@ def generate(path: str | Path, *, seeds, library=None, agents=4, steps=300):
     """Generate one selected-agent session per independent integrated simulation.
 
     Agent zero is logged; the other agents and authenticated network still run.
-    Quaternion/velocity are pre-step, acceleration is the plant's interval
-    specific force, and gyro is post-step, matching the native integration loop.
+    Quaternion/velocity are pre-step noisy navigation readings, acceleration is
+    noisy interval specific force, and gyro is post-step, matching the native loop.
     This synthetic timing convention must not be assumed for real sensors.
     """
     if not seeds or len(set(seeds)) != len(seeds):

@@ -20,15 +20,55 @@ def mix(p: QuadParams, desired_wrench, estimated_efficiency=(1.,1.,1.,1.)):
     return tuple(math.sqrt(v) for v in clipped), any(v <= 0. or v >= 1. for v in raw)
 
 
-def baseline_control(p: QuadParams, state: State3D, measured_gyro,
-                     efficiency=(1.,1.,1.,1.), wind_accel=(0.,0.,0.)):
-    """Level-attitude and altitude PD; attitude and height are ideal measurements."""
+@dataclass(frozen=True)
+class KinematicMeasurement:
+    """Measured position, velocity and attitude only; never environmental truth."""
+    position_m: tuple[float, float, float]
+    velocity_m_s: tuple[float, float, float]
+    quaternion: tuple[float, float, float, float]
+
+    def __post_init__(self):
+        if (len(self.position_m) != 3 or len(self.velocity_m_s) != 3 or len(self.quaternion) != 4 or
+                not all(math.isfinite(x) for x in (*self.position_m, *self.velocity_m_s, *self.quaternion)) or
+                abs(sum(x*x for x in self.quaternion)-1.) > 1e-6):
+            raise ValueError("invalid kinematic measurement")
+
+
+def desired_horizontal_attitude(state, wind_accel=(0., 0., 0.), *, max_tilt_rad=math.radians(25),
+                                gravity_m_s2=9.80665):
+    """Position PD + bounded wind feedforward, rotated using measured yaw."""
+    if not math.isfinite(max_tilt_rad) or not 0 < max_tilt_rad <= math.radians(45):
+        raise ValueError("max tilt must be in (0, 45] degrees")
+    if not math.isfinite(gravity_m_s2) or gravity_m_s2 <= 0:
+        raise ValueError("gravity must be positive")
+    if len(wind_accel) != 3 or any(not math.isfinite(x) for x in wind_accel):
+        raise ValueError("wind estimate must contain three finite values")
+    yaw = euler(state.quaternion)[2]
+    ax = clamp(-1.2*state.position_m[0] - 1.8*state.velocity_m_s[0] - clamp(wind_accel[0], -2., 2.), -4., 4.)
+    ay = clamp(-1.2*state.position_m[1] - 1.8*state.velocity_m_s[1] - clamp(wind_accel[1], -2., 2.), -4., 4.)
+    forward = math.cos(yaw)*ax + math.sin(yaw)*ay
+    left = -math.sin(yaw)*ax + math.cos(yaw)*ay
+    # Limit the acceleration-vector magnitude, not merely each Euler angle.
+    horizontal = math.hypot(forward, left)
+    limit = gravity_m_s2*math.tan(max_tilt_rad)
+    if horizontal > limit:
+        forward, left = forward*limit/horizontal, left*limit/horizontal
+    pitch = math.atan2(forward, gravity_m_s2)
+    roll = math.atan2(-left*math.cos(pitch), gravity_m_s2)
+    return roll, pitch
+
+
+def baseline_control(p: QuadParams, state: State3D | KinematicMeasurement, measured_gyro,
+                     efficiency=(1.,1.,1.,1.), wind_accel=(0.,0.,0.), *, max_tilt_rad=math.radians(25)):
+    """Cascaded horizontal position, attitude and altitude PD on measurements."""
     roll, pitch, yaw = euler(state.quaternion)
+    roll_target, pitch_target = desired_horizontal_attitude(state, wind_accel, max_tilt_rad=max_tilt_rad,
+                                                            gravity_m_s2=p.gravity_m_s2)
     z_acc = clamp(2.0*(1.0-state.position_m[2]) - 2.2*state.velocity_m_s[2], -4., 4.)
     vertical_fraction = max(0.3, rotate(state.quaternion, (0.,0.,1.))[2])
     collective = p.mass_kg*(p.gravity_m_s2 + z_acc - clamp(wind_accel[2], -3., 3.))/vertical_fraction
-    torques = (-0.8*roll - 0.16*measured_gyro[0],
-               -0.8*pitch - 0.16*measured_gyro[1],
+    torques = (0.8*(roll_target-roll) - 0.16*measured_gyro[0],
+               0.8*(pitch_target-pitch) - 0.16*measured_gyro[1],
                -0.3*yaw - 0.10*measured_gyro[2])
     return mix(p, (collective, *torques), efficiency)
 
@@ -55,7 +95,7 @@ class ResidualLatent3D:
 class ResidualEstimator3D:
     """Single-rotor torque hypothesis + three MLPs for remaining world force.
 
-    Requires ideal attitude, velocity and motor speeds plus assumed physical
+    Requires attitude, velocity and motor-speed observations plus assumed physical
     parameters. A small-residual hypothesis gate and smoothing are heuristics;
     the model is not an identifiable general-purpose fault classifier.
     """
@@ -65,6 +105,14 @@ class ResidualEstimator3D:
         self.torque_residual = [0.,0.,0.]
         self.nets = [ResidualMLP(seed=seed+i) for i in range(3)]
         self.prev_gyro = None
+        self.calibration_samples = 0
+        self.bias = [0., 0., 0.]
+        self.variance_accumulator = [0., 0., 0.]
+        self.innovation = [0., 0., 0.]
+        self.noise_std = [0., 0., 0.]
+        self.active = [False, False, False]
+        self.output = [0., 0., 0.]
+        self.fault_suspected = False
 
     def efficiency(self):
         return tuple(1.0 - v for v in self.loss)
@@ -74,8 +122,7 @@ class ResidualEstimator3D:
         return [2*sum(motors)/4 - 1, clamp(velocity[2]/5, -1., 1.)]
 
     def wind_accel(self, motors, velocity):
-        x = self.features(motors, velocity)
-        return tuple(net.predict(x) for net in self.nets)
+        return tuple(self.output)
 
     def latent(self, motors, velocity):
         """Snapshot with explicit scopes; network code must select environment only.
@@ -112,6 +159,7 @@ class ResidualEstimator3D:
         target = [0.]*4
         if loss >= 0.08 and resid_norm > 1e-6 and error < 0.35*resid_norm:
             target[rotor] = loss
+        self.fault_suspected = loss >= 0.08 and resid_norm > 1e-6 and error < 0.35*resid_norm
         b = -math.expm1(-dt/0.5)
         self.loss = [v+b*(t-v) for v,t in zip(self.loss,target)]
         self.prev_gyro = gyro
@@ -119,11 +167,39 @@ class ResidualEstimator3D:
         # Convert accelerometer specific force to world kinematic acceleration.
         world_specific = rotate(before.quaternion, specific_force)
         measured_accel = (world_specific[0], world_specific[1], world_specific[2]-p.gravity_m_s2)
+        # Estimated rotor loss explains its local thrust deficit before wind
+        # training; residual transients may still be confounded with faults.
         thrust = p.max_thrust_n*sum(m*m*e for m,e in zip(motors,self.efficiency()))
         world_thrust = rotate(before.quaternion, (0.,0.,thrust/p.mass_kg))
         expected_accel = tuple(world_thrust[i] - p.drag_n_per_m_s*before.velocity_m_s[i]/p.mass_kg
                                - (p.gravity_m_s2 if i == 2 else 0.) for i in range(3))
         features = self.features(motors, before.velocity_m_s)
+        observed = [clamp(measured_accel[i]-expected_accel[i], -5., 5.) for i in range(3)]
+        # Calibrate bias/noise for the first 50 accepted updates; this assumes
+        # nominal motion and is not a substitute for an independently calibrated IMU.
+        if self.calibration_samples < 50:
+            self.calibration_samples += 1
+            n = self.calibration_samples
+            for i, value in enumerate(observed):
+                delta = value - self.bias[i]
+                self.bias[i] += delta/n
+                self.variance_accumulator[i] += delta*(value-self.bias[i])
+                self.noise_std[i] = math.sqrt(self.variance_accumulator[i]/max(1,n-1))
+            return
+        smoothing = -math.expm1(-dt/0.25)
         for i,net in enumerate(self.nets):
-            target = clamp(measured_accel[i]-expected_accel[i], -5., 5.)
-            net.train(features, target, learning_rate=min(0.25,-math.expm1(-2*dt)))
+            target = clamp(observed[i] - self.bias[i], -5., 5.)
+            self.innovation[i] += smoothing*(target-self.innovation[i])
+            enter = max(0.08, 3*self.noise_std[i])
+            leave = max(0.04, 1.5*self.noise_std[i])
+            if abs(self.innovation[i]) > enter:
+                self.active[i] = True
+            elif abs(self.innovation[i]) < leave:
+                self.active[i] = False
+            if self.active[i]:
+                net.train(features, target, learning_rate=min(0.25,-math.expm1(-2*dt)))
+                self.output[i] = net.predict(features)
+            else:
+                self.output[i] *= math.exp(-dt/0.5)
+                if abs(self.output[i]) < 1e-5:
+                    self.output[i] = 0.

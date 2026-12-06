@@ -12,11 +12,24 @@ from contextlib import ExitStack
 
 from core.binding import CoreModel
 from hive.consensus import HiveNode
-from hive.wind import WindInbox, encode_wind
+from hive.wind import RobustWindInbox, encode_masked_wind
 from hive.protocol import ProtocolError
-from sim.math3d import rotate
+from sim.math3d import integrate_quaternion, rotate
 from sim.quad3d import QuadParams, hover_state, step
-from sim.quad3d_control import ResidualEstimator3D, baseline_control
+from sim.quad3d_control import KinematicMeasurement, ResidualEstimator3D, baseline_control
+
+
+def sample_navigation(state, rng, *, position_noise, velocity_noise, attitude_noise, motor_noise):
+    """Sensor boundary: noisy navigation/motor observations derived from plant state.
+
+    Independent, unbiased Gaussian sensor errors; not a calibrated flight sensor model.
+    """
+    position = tuple(x + rng.gauss(0., position_noise) for x in state.position_m)
+    velocity = tuple(x + rng.gauss(0., velocity_noise) for x in state.velocity_m_s)
+    rotation_error = tuple(rng.gauss(0., attitude_noise) for _ in range(3))
+    quaternion = integrate_quaternion(state.quaternion, rotation_error, 1.)
+    motors = tuple(max(0., min(1., x + rng.gauss(0., motor_noise))) for x in state.motor_speed)
+    return KinematicMeasurement(position, velocity, quaternion), motors
 
 
 @dataclass(frozen=True)
@@ -44,6 +57,8 @@ class PipelineMetrics:
     messages_accepted: int
     messages_stale: int
     messages_invalid: int
+    messages_z_masked: int
+    axis_fusions: tuple
     messages_in_flight: int
     final_local_health: tuple
     final_true_health: tuple
@@ -58,7 +73,9 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
              fault_efficiency: float = 0.6, wind_force=(0.4, -0.2, -0.6),
              gyro_noise: float = 0.0005, accel_noise: float = 0.02,
              gyro_bias=(0.001, -0.001, 0.0005), accel_bias=(0.02, -0.01, 0.03),
-             telemetry_sink=None) -> PipelineMetrics:
+             telemetry_sink=None, max_tilt_deg: float = 25., position_noise: float = 0.002,
+             velocity_noise: float = 0.002, attitude_noise: float = 0.0002,
+             motor_noise: float = 0.0002) -> PipelineMetrics:
     """Run simultaneous heterogeneous agents with a shared environmental wind.
 
     The legacy C++ estimator is driven by each local IMU/command as diagnostics;
@@ -74,6 +91,11 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
         raise ValueError("unknown integrated scenario")
     if type(agents) is not int or not 1 <= agents <= 8:
         raise ValueError("agents must be an integer between 1 and 8")
+    if any(not math.isfinite(x) or not 0 <= x <= 1 for x in
+           (position_noise, velocity_noise, attitude_noise, motor_noise)):
+        raise ValueError("navigation sensor noise standard deviations must be in [0,1]")
+    if not math.isfinite(max_tilt_deg) or not 0 < max_tilt_deg <= 45:
+        raise ValueError("max_tilt_deg must be in (0, 45]")
     if type(fault_agent) is not int or not 0 <= fault_agent < agents:
         raise ValueError("fault_agent must identify an existing agent")
     if type(fault_rotor) is not int or not 0 <= fault_rotor < 4:
@@ -103,17 +125,21 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     # Public deterministic test keys. They provide no real network security.
     keys = {name: hashlib.sha256(("PUBLIC-SIMULATION-ONLY:" + name).encode()).digest() for name in ids}
     sensors = [random.Random(seed*1009 + i) for i in range(agents)]
+    nav_sensors = [random.Random(seed*3001 + i + 0x4E4156) for i in range(agents)]
     links = random.Random(seed ^ 0x48495645)
     states = [hover_state(p) for _ in ids]
     estimators = [ResidualEstimator3D(p, seed*101+i) for i in range(agents)]
     wind_nodes = [HiveNode(name, [0.,0.,0.], learning_rate=0.12) for name in ids]
-    inboxes = [WindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id})
+    inboxes = [RobustWindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id})
                for node in wind_nodes] if use_hive else []
-    gyro = [tuple(gyro_bias) for _ in ids]
+    gyro = [tuple(gyro_bias[j] + nav_sensors[i].gauss(0, gyro_noise) for j in range(3)) for i in range(agents)]
+    noise_options = dict(position_noise=position_noise, velocity_noise=velocity_noise,
+                         attitude_noise=attitude_noise, motor_noise=motor_noise)
+    measurements = [sample_navigation(state, nav_sensors[i], **noise_options) for i, state in enumerate(states)]
     core_ready = [False] * agents
     pending: dict[int, list[tuple[int, bytes]]] = {}
     wind_truth = tuple(wind_force) if scenario in ("wind", "rotor_wind", "heterogeneous") else (0., 0., 0.)
-    sent = lost = delivered = accepted = stale = invalid = core_updates = core_invalid = 0
+    sent = lost = delivered = accepted = stale = invalid = masked_z = core_updates = core_invalid = 0
     squared_wind = squared_alt = squared_trajectory = squared_health = squared_tilt = 0.0
     saturated_count = count = 0
     max_tilt = 0.0
@@ -142,27 +168,31 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                     local_efficiency, local_rotor = 1.0, 0
                 true_health = tuple(local_efficiency if event and r == local_rotor else 1.0 for r in range(4))
                 final_true_health[i] = true_health
-                predicted_health = estimators[i].latent(states[i].motor_speed, states[i].velocity_m_s).local.rotor_efficiency if adaptive else (1.,) * 4
+                observation, measured_motors = measurements[i]
+                predicted_health = estimators[i].latent(measured_motors, observation.velocity_m_s).local.rotor_efficiency if adaptive else (1.,) * 4
                 wind_est = tuple(wind_nodes[i].latent) if adaptive else (0.,) * 3
-                command, saturated = baseline_control(p, states[i], gyro[i], predicted_health, wind_est)
+                command, saturated = baseline_control(p, observation, gyro[i], predicted_health, wind_est,
+                                                      max_tilt_rad=math.radians(max_tilt_deg))
                 before = states[i]
                 result = step(p, before, command, true_health, true_wind, dt)
                 states[i] = result.state
                 rng = sensors[i]
                 gyro[i] = tuple(states[i].omega_rad_s[j] + gyro_bias[j] + rng.gauss(0, gyro_noise) for j in range(3))
                 accel = tuple(result.specific_force_body[j] + accel_bias[j] + rng.gauss(0, accel_noise) for j in range(3))
-                measured_world_specific = rotate(before.quaternion, accel)
+                next_observation, measured_motors = sample_navigation(states[i], nav_sensors[i], **noise_options)
+                measurements[i] = (next_observation, measured_motors)
+                measured_world_specific = rotate(observation.quaternion, accel)
                 linear_accel = (measured_world_specific[0], measured_world_specific[1], measured_world_specific[2]-p.gravity_m_s2)
                 if telemetry_sink is not None:
-                    telemetry_sink(tick, ids[i], before.quaternion, before.velocity_m_s, gyro[i], accel, command)
+                    telemetry_sink(tick, ids[i], observation.quaternion, observation.velocity_m_s, gyro[i], accel, command)
                 core_result = cores[i].update(gyro[i], linear_accel, command, dt)
                 core_invalid += core_result.status == -1
                 core_updates += core_result.status == 1
                 core_ready[i] = core_result.status == 1
                 if adaptive:
-                    estimators[i].update(before, states[i].motor_speed, gyro[i], accel, dt)
+                    estimators[i].update(observation, measured_motors, gyro[i], accel, dt)
                     # Only local neural environmental estimates enter the wind node.
-                    latent = estimators[i].latent(states[i].motor_speed, states[i].velocity_m_s)
+                    latent = estimators[i].latent(measured_motors, next_observation.velocity_m_s)
                     wind_nodes[i].adapt_local(list(latent.environment.wind_accel_m_s2))
                 tilt = math.degrees(math.acos(max(-1., min(1., rotate(states[i].quaternion, (0., 0., 1.))[2]))))
                 max_tilt = max(max_tilt, tilt)
@@ -187,7 +217,13 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                     # No broadcast on initialization or rejected local telemetry.
                     if not core_ready[sender]:
                         continue
-                    frame = encode_wind(ids[sender], tick, node.latent, node.confidence, key=keys[ids[sender]])
+                    # Local actuator suspicion blocks the vertical axis entirely;
+                    # it is never represented as a zero-valued wind sample.
+                    est = estimators[sender]
+                    valid_z = not (est.fault_suspected or max(est.loss) > 0.04)
+                    masked_z += not valid_z
+                    frame = encode_masked_wind(ids[sender], tick, node.latent, node.confidence,
+                                               key=keys[ids[sender]], axis_valid=(True, True, valid_z))
                     for recipient in range(agents):
                         if recipient == sender:
                             continue
@@ -200,13 +236,17 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
             for recipient, frame in pending.pop(tick, []):
                 delivered += 1
                 try:
-                    if inboxes[recipient].receive(frame):
+                    if inboxes[recipient].receive(frame, now=tick):
                         accepted += 1
                     else:
                         stale += 1
                 except ProtocolError:
                     # Malformed, forged, wrong-schema or out-of-range traffic is dropped.
                     invalid += 1
+            for i, inbox in enumerate(inboxes):
+                est = estimators[i]
+                reliable_z = not (est.fault_suspected or max(est.loss) > 0.04)
+                inbox.fuse(tick, axis_valid=(True, True, reliable_z))
         final_core = tuple(core.state()[0] for core in cores)
     # A recovered trajectory must remain in the tight envelope to the end,
     # including at least one second of observations. Unrecovered is None.
@@ -221,7 +261,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                            tuple(v/(steps-100) for v in per_saturated), tuple(unsafe),
                            math.sqrt(squared_health/count),
                            max(math.hypot(*state.position_m[:2]) for state in states),
-                           core_updates, core_invalid, sent, lost, delivered, accepted, stale, invalid,
+                           core_updates, core_invalid, sent, lost, delivered, accepted, stale, invalid, masked_z,
+                           tuple(sum(inbox.fusion_count[i] for inbox in inboxes) for i in range(3)),
                            sum(len(x) for x in pending.values()),
                            tuple(est.efficiency() for est in estimators), tuple(final_true_health), final_core,
                            tuple(tuple(node.latent) for node in wind_nodes))
@@ -231,7 +272,8 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
              dt=0.02, loss=0.2, max_delay=12, send_interval=5, scenario="heterogeneous",
              fault_agent=0, fault_rotor=0, fault_efficiency=0.6, wind_force=(0.4,-0.2,-0.6),
              gyro_noise=0.0005, accel_noise=0.02, gyro_bias=(0.001,-0.001,0.0005),
-             accel_bias=(0.02,-0.01,0.03)) -> dict:
+             accel_bias=(0.02,-0.01,0.03), max_tilt_deg=25., position_noise=0.002,
+             velocity_noise=0.002, attitude_noise=0.0002, motor_noise=0.0002) -> dict:
     if not seeds or len(seeds) > 20 or len(set(seeds)) != len(seeds) or any(type(s) is not int for s in seeds):
         raise ValueError("seeds must contain 1–20 unique integers")
     if len(seeds)*agents*agents*steps*3 > 3_000_000:
@@ -242,7 +284,9 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
                        max_delay=max_delay, send_interval=send_interval, scenario=scenario,
                        fault_agent=fault_agent, fault_rotor=fault_rotor, fault_efficiency=fault_efficiency,
                        wind_force=wind_force, gyro_noise=gyro_noise, accel_noise=accel_noise,
-                       gyro_bias=gyro_bias, accel_bias=accel_bias)
+                       gyro_bias=gyro_bias, accel_bias=accel_bias, max_tilt_deg=max_tilt_deg,
+                       position_noise=position_noise, velocity_noise=velocity_noise,
+                       attitude_noise=attitude_noise, motor_noise=motor_noise)
         runs.append({"seed": seed, "baseline": asdict(simulate(**options, use_hive=False, adaptive=False)),
                      "solo": asdict(simulate(**options, use_hive=False)),
                      "hive": asdict(simulate(**options, use_hive=True))})
@@ -281,11 +325,13 @@ def evaluate(*, seeds: list[int], library: str | Path | None = None, agents=4, s
     return {"warning": "Simulation only; public test keys, no real transport or flight validation.",
             "vehicle": asdict(QuadParams()), "settings": {"seeds": seeds, "agents": agents, "steps": steps, "dt": dt, "loss": loss,
                          "max_delay_steps": max_delay, "send_interval_steps": send_interval,
-                         "scenario": scenario, "event_step": 100, "fault_agent": fault_agent,
+                         "scenario": scenario, "max_tilt_deg": max_tilt_deg, "event_step": 100, "fault_agent": fault_agent,
                          "fault_rotor": fault_rotor, "fault_efficiency": fault_efficiency,
                          "configured_wind_force_n": wind_force, "applied_event_wind_force_n": applied_wind,
                          "gyro_noise_std": gyro_noise,
-                         "accel_noise_std": accel_noise, "gyro_bias": gyro_bias, "accel_bias": accel_bias},
+                         "accel_noise_std": accel_noise, "gyro_bias": gyro_bias, "accel_bias": accel_bias,
+                         "position_noise_std_m": position_noise, "velocity_noise_std_m_s": velocity_noise,
+                         "attitude_noise_std_rad": attitude_noise, "motor_noise_std": motor_noise},
             "summary": summary, "runs": runs}
 
 
@@ -301,6 +347,11 @@ def main() -> None:
     parser.add_argument("--max-delay", type=int, default=12)
     parser.add_argument("--send-interval", type=int, default=5)
     parser.add_argument("--scenario", choices=("healthy", "rotor", "wind", "rotor_wind", "heterogeneous"), default="heterogeneous")
+    parser.add_argument("--max-tilt-deg", type=float, default=25.)
+    parser.add_argument("--position-noise", type=float, default=.002)
+    parser.add_argument("--velocity-noise", type=float, default=.002)
+    parser.add_argument("--attitude-noise", type=float, default=.0002)
+    parser.add_argument("--motor-noise", type=float, default=.0002)
     parser.add_argument("--fault-agent", type=int, default=0)
     parser.add_argument("--fault-rotor", type=int, default=0)
     parser.add_argument("--fault-efficiency", type=float, default=0.6)
@@ -319,7 +370,9 @@ def main() -> None:
                           fault_agent=args.fault_agent, fault_rotor=args.fault_rotor,
                           fault_efficiency=args.fault_efficiency, wind_force=args.wind,
                           gyro_noise=args.gyro_noise, accel_noise=args.accel_noise,
-                          gyro_bias=args.gyro_bias, accel_bias=args.accel_bias)
+                          gyro_bias=args.gyro_bias, accel_bias=args.accel_bias, max_tilt_deg=args.max_tilt_deg,
+                          position_noise=args.position_noise, velocity_noise=args.velocity_noise,
+                          attitude_noise=args.attitude_noise, motor_noise=args.motor_noise)
     except (ValueError, RuntimeError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, allow_nan=False))
