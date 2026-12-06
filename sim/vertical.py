@@ -48,10 +48,13 @@ class Experiment:
     fault_rotor: int = 0
     fault_efficiency: float = 0.4
     accel_noise_std: float = 0.1
+    accel_bias_m_s2: float = 0.0
+    wind_force_n: float = 0.0
     seed: int = 42
 
     def __post_init__(self) -> None:
-        for name in ("duration_s", "dt_s", "target_m", "fault_time_s", "fault_efficiency", "accel_noise_std"):
+        for name in ("duration_s", "dt_s", "target_m", "fault_time_s", "fault_efficiency",
+                     "accel_noise_std", "accel_bias_m_s2", "wind_force_n"):
             _finite(getattr(self, name), name)
         if not 0.001 <= self.dt_s <= 0.05:
             raise ValueError("dt_s must be between 0.001 and 0.05 seconds")
@@ -65,6 +68,10 @@ class Experiment:
             raise ValueError("fault_efficiency must be between 0 and 1")
         if not 0 <= self.accel_noise_std <= 10:
             raise ValueError("accel_noise_std must be between 0 and 10 m/s²")
+        if abs(self.accel_bias_m_s2) > 10:
+            raise ValueError("accel_bias_m_s2 must be within ±10 m/s²")
+        if abs(self.wind_force_n) > 100:
+            raise ValueError("wind_force_n must be within ±100 N")
         if type(self.seed) is not int:
             raise ValueError("seed must be an integer")
         if abs(self.target_m) > 1000:
@@ -89,6 +96,8 @@ class Sample:
     true_efficiency: float
     predicted_residual_m_s2: float | None
     actual_residual_m_s2: float
+    measured_acceleration_m_s2: float
+    wind_force_n: float
 
 
 @dataclass(frozen=True)
@@ -101,17 +110,19 @@ class Metrics:
     post_fault_residual_rmse_m_s2: float | None
 
 
-def simulate(vehicle: Vehicle, config: Experiment, *, adaptive: bool, neural: bool = False) -> tuple[Metrics, list[Sample]]:
+def simulate(vehicle: Vehicle, config: Experiment, *, adaptive: bool, neural: bool = False,
+             model_vehicle: Vehicle | None = None) -> tuple[Metrics, list[Sample]]:
     """Run an idealized vertical experiment and return post-fault metrics and trace.
 
     State starts at target with motors at healthy hover. All motors get the same
     command; only vertical motion is simulated. The adaptive variant estimates
-    aggregate thrust effectiveness from noisy acceleration, with exact mass,
-    motor state and drag. Neural mode learns a residual from the same inputs.
-    Neither variant is an individual rotor fault detector.
+    aggregate thrust effectiveness from noisy acceleration, assumed parameters,
+    and exact motor state. A model mismatch or sensor bias can be mistaken for a
+    fault. Neural mode learns a residual; neither mode identifies a rotor.
     """
     if adaptive and neural:
         raise ValueError("adaptive and neural modes are mutually exclusive")
+    assumed = vehicle if model_vehicle is None else model_vehicle
     rng = random.Random(config.seed)
     model = ResidualMLP(seed=config.seed) if neural else None
     state = State(config.target_m, 0.0, [vehicle.hover_command] * ROTOR_COUNT)
@@ -148,8 +159,8 @@ def simulate(vehicle: Vehicle, config: Experiment, *, adaptive: bool, neural: bo
                     max(-1.0, min(1.0, state.velocity_m_s / 5.0))]
         predicted_residual = model.predict(features) if model is not None else 0.0
         denom = estimate if adaptive else 1.0
-        raw = (vehicle.mass_kg * (GRAVITY + feedback - predicted_residual) /
-               (ROTOR_COUNT * vehicle.max_thrust_per_rotor_n * denom))
+        raw = (assumed.mass_kg * (GRAVITY + feedback - predicted_residual) /
+               (ROTOR_COUNT * assumed.max_thrust_per_rotor_n * denom))
         if (0.0 <= raw <= 1.0) or (raw > 1.0 and error < 0) or (raw < 0.0 and error > 0):
             integral = proposed_integral
         command = max(0.0, min(1.0, raw))
@@ -158,12 +169,13 @@ def simulate(vehicle: Vehicle, config: Experiment, *, adaptive: bool, neural: bo
         thrust = vehicle.max_thrust_per_rotor_n * sum(
             motor * health for motor, health in zip(state.motor, efficiency)
         )
-        acceleration = (thrust - vehicle.mass_kg * GRAVITY -
+        wind = config.wind_force_n if fault_active else 0.0
+        acceleration = (thrust + wind - vehicle.mass_kg * GRAVITY -
                         vehicle.vertical_drag_n_per_m_s * state.velocity_m_s) / vehicle.mass_kg
-        measured_acceleration = acceleration + rng.gauss(0.0, config.accel_noise_std)
-        nominal_acceleration = (vehicle.max_thrust_per_rotor_n * sum(state.motor) -
-                                vehicle.mass_kg * GRAVITY -
-                                vehicle.vertical_drag_n_per_m_s * state.velocity_m_s) / vehicle.mass_kg
+        measured_acceleration = acceleration + config.accel_bias_m_s2 + rng.gauss(0.0, config.accel_noise_std)
+        nominal_acceleration = (assumed.max_thrust_per_rotor_n * sum(state.motor) -
+                                assumed.mass_kg * GRAVITY -
+                                assumed.vertical_drag_n_per_m_s * state.velocity_m_s) / assumed.mass_kg
         actual_residual = acceleration - nominal_acceleration
         if model is not None:
             # The label arrives after the command and plant step; no ground-truth
@@ -173,10 +185,10 @@ def simulate(vehicle: Vehicle, config: Experiment, *, adaptive: bool, neural: bo
             target = max(-5.0, min(5.0, measured_acceleration - nominal_acceleration))
             model.train(train_features, target, learning_rate=-math.expm1(-2.0 * dt))
         if adaptive:
-            available_thrust = vehicle.max_thrust_per_rotor_n * sum(state.motor)
-            if available_thrust > 0.1 * vehicle.mass_kg * GRAVITY:
-                observed = (vehicle.mass_kg * (measured_acceleration + GRAVITY) +
-                            vehicle.vertical_drag_n_per_m_s * state.velocity_m_s) / available_thrust
+            available_thrust = assumed.max_thrust_per_rotor_n * sum(state.motor)
+            if available_thrust > 0.1 * assumed.mass_kg * GRAVITY:
+                observed = (assumed.mass_kg * (measured_acceleration + GRAVITY) +
+                            assumed.vertical_drag_n_per_m_s * state.velocity_m_s) / available_thrust
                 observed = max(0.25, min(1.0, observed))
                 alpha = 1.0 - math.exp(-dt / 0.5)
                 estimate += alpha * (observed - estimate)
@@ -185,7 +197,8 @@ def simulate(vehicle: Vehicle, config: Experiment, *, adaptive: bool, neural: bo
         elapsed += dt
         trace.append(Sample(elapsed, state.altitude_m, state.velocity_m_s, acceleration,
                             command, estimate if adaptive else None, true_efficiency,
-                            None if adaptive else predicted_residual, actual_residual))
+                            None if adaptive else predicted_residual, actual_residual,
+                            measured_acceleration, wind))
         control_effort += ROTOR_COUNT * command * command * dt
         if fault_active:
             error_after = state.altitude_m - config.target_m

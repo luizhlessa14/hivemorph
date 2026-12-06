@@ -25,13 +25,16 @@ jobs:
         run: python -m pytest -v
 
       - name: Run fault-injection benchmark
-        run: python sim/run_benchmark.py --scenario rotor_degradation --agents 5 --topology ring --packet-loss 0.3 --delay-steps 2
+        run: python sim/run_benchmark.py --scenario rotor_degradation --agents 5 --topology ring --packet-loss 0.3 --delay-steps 2 --authenticated
+
+      - name: Run shared and heterogeneous swarm evaluation
+        run: python -m sim.evaluate_hive --seeds 2 --authenticated
 
       - name: Run vertical dynamics experiment
         run: python -m sim.run_vertical --seed 42
 
-      - name: Run paired batch evaluation
-        run: python -m sim.evaluate --seeds 2 --efficiencies 0.4 1.0
+      - name: Run paired batch evaluation with sensor bias and model mismatch
+        run: python -m sim.evaluate --seeds 2 --efficiencies 0.4 1.0 --accel-bias -0.5 --wind-force -0.5 --assumed-mass 1.1
 
   cpp-core-build:
     runs-on: ubuntu-latest

@@ -9,9 +9,9 @@ HiveMorph is an **early research prototype** exploring local adaptation and shar
 ## What is implemented
 
 - A small C++20 residual estimator with a fixed-size eight-element state and an illustrative motor compensation function. This is a heuristic, not a neural network or a validated physical model.
-- Python functions for per-vector int8 quantization and confidence-weighted blending, plus an experimental bounded binary frame, schema check and in-memory sequence filtering. There is no transport or authentication; IDs and sequence numbers are forgeable.
-- A synthetic vector experiment comparing local learning with in-memory sharing.
-- A parameterized vertical dynamics experiment with motor lag, drag and rotor efficiency loss. It compares baseline, aggregate-adaptive and online neural residual controllers. It does not integrate the hive or C++ estimator.
+- Python functions for per-vector int8 quantization and confidence-weighted blending, plus an experimental bounded binary frame, schema check, in-memory sequence filtering and optional HMAC envelope. There is no network transport or complete key-management system.
+- A synthetic vector experiment comparing local learning, unrestricted in-memory sharing and an optional selective-sharing heuristic across shared or heterogeneous targets.
+- A parameterized vertical dynamics experiment with motor lag, drag, rotor efficiency loss, vertical wind, acceleration bias and optional mismatch between true and assumed vehicle parameters. It compares baseline, aggregate-adaptive and online neural residual controllers. It does not integrate the hive or C++ estimator.
 - A dependency-free, online-trained two-input multilayer perceptron for this experiment, and a batch evaluation program for multiple seeds and fault levels.
 - Automated tests for both implementations and the vertical experiment.
 
@@ -35,10 +35,13 @@ ctest --test-dir build --output-on-failure
 
 ```sh
 python sim/run_benchmark.py --scenario rotor_degradation --agents 5 --steps 25 --seed 42
-python -m sim.run_benchmark --topology ring --packet-loss 0.3 --delay-steps 2
+python -m sim.run_benchmark --topology ring --packet-loss 0.3 --delay-steps 2 --authenticated
+python -m sim.evaluate_hive --seeds 5 --populations shared mixed
 ```
 
-The scenarios are eight-dimensional vectors, not simulated aircraft faults. Agents encounter the same true vector at staggered times and observe independent Gaussian noise; before onset their true target is zero. In hive mode, active agents encode frames and broadcast to neighbors in memory, including nodes before their onset. The topology can be a full mesh or ring, with simulated independent per-link loss and fixed delay. Frames are generated after local updates and delivered in sender order. Both modes use the same random seed and observations; the link uses a separate pseudorandom generator. The binary [protocol](docs/protocol.md) is not authenticated and there is no real transport.
+The scenarios are eight-dimensional vectors, not simulated aircraft faults. Agents encounter targets at staggered times and observe independent Gaussian noise. In the `shared` population all targets match; in `mixed`, odd-numbered agents have the opposite vector; before onset their true target is zero. In hive mode, active agents encode frames and broadcast to neighbors in memory, including nodes before their onset. The topology can be a full mesh or ring, with simulated independent per-link loss and fixed delay. Frames are generated after local updates and delivered in sender order. Both modes use the same random seed and observations; the link uses a separate pseudorandom generator. The base binary [protocol](docs/protocol.md) is unauthenticated; `--authenticated` exercises an optional HMAC envelope with **public simulation-only keys**, not real security. There is no network transport.
+
+The optional `--selective` rule requires a minimum number of local updates and limits peer/local RMSE before blending. This is an experimental heuristic that can block useful sharing and does not establish compatibility or safety. See [the experiment notes](docs/hive-evaluation.md).
 
 The reported metric is the **mean of each agent's final RMSE**, computed against its noise-free target after local adaptation and any peer merges. A positive relative change means a lower RMSE than the solo run. The metric can also reveal harm from sharing before a disturbance occurs. Results depend on the scenario, seed, number of agents, and steps; they do not establish flight performance, stability, or benefits under realistic networking or different agent disturbances.
 
@@ -46,6 +49,7 @@ The reported metric is the **mean of each agent's final RMSE**, computed against
 
 ```sh
 python -m sim.run_vertical --fault-time 3 --fault-efficiency 0.4 --seed 42 --csv trace.csv
+python -m sim.run_vertical --fault-efficiency 1 --accel-bias -1 --wind-force -0.5 --assumed-mass 1.1
 ```
 
 This compares a baseline, an aggregate-efficiency controller and an online neural residual controller in an idealized, one-dimensional model. It emits JSON metrics and optionally a CSV trace. It is **not** a full quadrotor model or a flight-ready controller. The model equations, controller assumptions, metrics and limitations are detailed in [the vertical model documentation](docs/vertical-model.md).
@@ -61,7 +65,7 @@ Results are descriptive, not a safety or statistical certification. In particula
 ## Prototype boundaries
 
 - The C++ update assumes normalized motor commands, uses simplified mixing and gravity relationships, and does not account for vehicle geometry, mass, sensor frames, or dynamics. Its numeric bounds are defensive defaults, **not flight safety limits**. The `update_checked` API reports invalid samples, initialization and updates separately; the legacy `update` returns zero for the first two cases. After a gap or rejected sample, callers must reset or provide a time delta that covers the interval since the last accepted sample.
-- Python validates vector dimensions, finite values, frame contents and blend parameters before modifying state. Its bounds and CRC protect the experiment against malformed or accidentally corrupted data; they do not establish trust, authenticate senders or prevent replay across restarts.
+- Python validates vector dimensions, finite values, frame contents and blend parameters before modifying state. The base frame has no authentication; the optional HMAC envelope checks possession of a configured key, but has no production key management or replay protection across restarts. Neither establishes flight safety.
 - Neither implementation provides a safety case, actuator failsafe, real-time guarantees, or secure distributed consensus. Do not connect compensation outputs to a vehicle.
 
 ## Layout

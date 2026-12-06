@@ -89,3 +89,80 @@ def test_simulation_is_consistent_under_smaller_time_steps():
     fine, _ = simulate(Vehicle(), Experiment(dt_s=0.005, accel_noise_std=0), adaptive=True)
     assert coarse.post_fault_altitude_rmse_m == pytest.approx(fine.post_fault_altitude_rmse_m, rel=0.05)
     assert coarse.final_estimated_efficiency == pytest.approx(fine.final_estimated_efficiency, abs=0.005)
+
+
+def test_constant_sensor_bias_can_create_false_fault_estimate_and_hurt_control():
+    vehicle = Vehicle()
+    config = Experiment(duration_s=8, fault_time_s=1, fault_efficiency=1, accel_noise_std=0,
+                        accel_bias_m_s2=-1.0)
+    baseline, baseline_trace = simulate(vehicle, config, adaptive=False)
+    adaptive, trace = simulate(vehicle, config, adaptive=True)
+    neural, _ = simulate(vehicle, config, adaptive=False, neural=True)
+    assert baseline.post_fault_altitude_rmse_m == pytest.approx(0, abs=1e-10)
+    assert adaptive.post_fault_altitude_rmse_m > 0.1
+    assert neural.post_fault_altitude_rmse_m > 0.1
+    assert adaptive.final_estimated_efficiency < 0.95
+    assert all(sample.true_efficiency == 1 for sample in trace)
+    assert baseline_trace[0].measured_acceleration_m_s2 == pytest.approx(-1.0)
+
+
+def test_wind_event_has_expected_force_and_is_not_rotor_fault():
+    vehicle = Vehicle()
+    config = Experiment(duration_s=2, fault_time_s=0.125, dt_s=0.05, fault_efficiency=1,
+                        accel_noise_std=0, wind_force_n=-1)
+    metrics, trace = simulate(vehicle, config, adaptive=False)
+    first = next(i for i, sample in enumerate(trace) if sample.wind_force_n != 0)
+    assert trace[first - 1].time_s == pytest.approx(config.fault_time_s)
+    assert trace[first].acceleration_m_s2 == pytest.approx(-1 / vehicle.mass_kg)
+    assert trace[first].actual_residual_m_s2 == pytest.approx(-1 / vehicle.mass_kg)
+    assert all(sample.true_efficiency == 1 for sample in trace)
+    assert metrics.post_fault_altitude_rmse_m > 0
+
+
+def test_parameter_mismatch_changes_controller_without_changing_true_vehicle():
+    vehicle = Vehicle()
+    config = Experiment(duration_s=2, fault_time_s=1, fault_efficiency=1, accel_noise_std=0)
+    perfect, perfect_trace = simulate(vehicle, config, adaptive=False)
+    mismatched, trace = simulate(vehicle, config, adaptive=False, model_vehicle=Vehicle(mass_kg=1.1))
+    assert perfect.post_fault_altitude_rmse_m == pytest.approx(0, abs=1e-10)
+    assert mismatched.post_fault_altitude_rmse_m > 0
+    assert trace[0].command != perfect_trace[0].command
+    assert abs(trace[0].actual_residual_m_s2) > 0
+    assert all(0 <= sample.command <= 1 for sample in trace)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"wind_force_n": float("nan")}, {"wind_force_n": 100.1},
+    {"accel_bias_m_s2": float("inf")}, {"accel_bias_m_s2": -10.1},
+])
+def test_invalid_environment_rejected(kwargs):
+    with pytest.raises(ValueError):
+        Experiment(**kwargs)
+
+
+def test_uncertain_parameters_are_recorded_in_cli_and_batch():
+    from sim.evaluate import evaluate
+
+    command = [sys.executable, "-m", "sim.run_vertical", "--fault-efficiency", "1",
+               "--accel-bias", "-1", "--wind-force", "-0.5", "--assumed-mass", "1.1"]
+    output = subprocess.run(command, check=True, capture_output=True, text=True)
+    data = json.loads(output.stdout)
+    assert data["vehicle"]["mass_kg"] == 1
+    assert data["assumed_vehicle"]["mass_kg"] == 1.1
+    assert data["experiment"]["accel_bias_m_s2"] == -1
+    assert data["experiment"]["wind_force_n"] == -0.5
+    options = dict(seeds=[4, 5], efficiencies=[1], duration_s=2, fault_time_s=0.5,
+                   accel_bias_m_s2=-0.5, wind_force_n=-0.2, assumed_mass_kg=1.1)
+    result = evaluate(**options)
+    assert result == evaluate(**options)
+    assert result["assumed_vehicle"]["mass_kg"] == 1.1
+    assert result["experiment"]["wind_force_n"] == -0.2
+
+
+def test_default_assumptions_match_explicit_ideal_configuration():
+    vehicle = Vehicle()
+    default = Experiment()
+    explicit = Experiment(accel_bias_m_s2=0.0, wind_force_n=0.0)
+    for adaptive, neural in ((False, False), (True, False), (False, True)):
+        assert simulate(vehicle, default, adaptive=adaptive, neural=neural) == simulate(
+            vehicle, explicit, adaptive=adaptive, neural=neural, model_vehicle=vehicle)

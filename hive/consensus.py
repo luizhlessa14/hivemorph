@@ -66,6 +66,12 @@ class HiveNode:
     confidence: float = 0.2
     learning_rate: float = 0.12
     neighbors: list[str] = field(default_factory=list)
+    _local_updates: int = field(default=0, init=False, repr=False)
+
+    @property
+    def local_updates(self) -> int:
+        """Count successful local observations, not peer merges."""
+        return self._local_updates
 
     def __post_init__(self) -> None:
         if not isinstance(self.agent_id, str) or not self.agent_id:
@@ -87,6 +93,7 @@ class HiveNode:
         updated = [value + self.learning_rate * error for value, error in zip(self.latent, errors)]
         self.latent[:] = updated
         self.confidence = max(0.05, min(1.0, 1.0 / (1.0 + rmse)))
+        self._local_updates += 1
         return rmse
 
     def broadcast(self) -> QuantizedPacket:

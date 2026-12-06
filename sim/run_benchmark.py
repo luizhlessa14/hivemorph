@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import math
 import random
 import sys
@@ -13,6 +14,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from hive.consensus import HiveNode
+from hive.auth import AuthenticatedPeerInbox, encode_authenticated
+from hive.policy import SelectivePolicy
 from hive.protocol import MAX_PEERS, Message, PeerInbox, SYNTHETIC_VECTOR_SCHEMA, encode
 
 SCENARIOS: dict[str, list[float]] = {
@@ -23,12 +26,14 @@ SCENARIOS: dict[str, list[float]] = {
 
 
 def run_simulation(scenario: str, num_agents: int, steps: int, use_hive: bool, *, seed: int = 42,
-                   packet_loss: float = 0.0, delay_steps: int = 0, topology: str = "full") -> float:
+                   packet_loss: float = 0.0, delay_steps: int = 0, topology: str = "full",
+                   authenticated: bool = False, population: str = "shared",
+                   selective: bool = False, min_local_updates: int = 3, max_peer_rmse: float = 0.15) -> float:
     """Return mean per-agent RMSE after the final local update and peer merges.
 
-    Before onset each agent's true target is zero; afterward it is the shared,
-    noise-free scenario vector. Observations used to adapt are noisy. Encoded
-    peer frames have independent per-link loss and a fixed delivery delay.
+    Before onset each agent's true target is zero; afterward it is either the
+    shared vector or its sign-flipped version for odd agents in a mixed population.
+    Encoded peer frames have independent per-link loss and a fixed delivery delay.
     """
     if scenario not in SCENARIOS:
         raise ValueError(f"unknown scenario: {scenario}")
@@ -40,12 +45,19 @@ def run_simulation(scenario: str, num_agents: int, steps: int, use_hive: bool, *
         raise ValueError("packet_loss must be between 0 and 1")
     if type(delay_steps) is not int or not 0 <= delay_steps <= 1000:
         raise ValueError("delay_steps must be an integer between 0 and 1000")
+    if type(authenticated) is not bool or type(selective) is not bool:
+        raise ValueError("authenticated and selective must be bools")
+    if population not in ("shared", "mixed"):
+        raise ValueError("population must be shared or mixed")
+    policy = SelectivePolicy(min_local_updates, max_peer_rmse) if selective else None
     if topology not in ("full", "ring"):
         raise ValueError("topology must be full or ring")
     rng = random.Random(seed)
     link_rng = random.Random(seed ^ 0x48564D50)
     target = SCENARIOS[scenario]
     dim = len(target)
+    targets = [[-v if population == "mixed" and idx % 2 else v for v in target]
+               for idx in range(num_agents)]
     nodes = [HiveNode(agent_id=f"uav-{idx}", latent=[0.0] * dim) for idx in range(num_agents)]
 
     if topology == "full":
@@ -53,17 +65,29 @@ def run_simulation(scenario: str, num_agents: int, steps: int, use_hive: bool, *
     else:
         neighbor_indices = [{(i - 1) % num_agents, (i + 1) % num_agents} - {i}
                             for i in range(num_agents)]
-    inboxes = [PeerInbox(node, allowed_senders={nodes[i].agent_id for i in neighbor_indices[idx]},
-                         schema=SYNTHETIC_VECTOR_SCHEMA)
-               for idx, node in enumerate(nodes)] if use_hive else []
+    # Public, deterministic keys are exclusively for exercising the code in
+    # this simulation. They do not protect real messages and must not be reused.
+    demo_keys = {node.agent_id: hashlib.sha256(
+        ("simulation-only-public-key:" + node.agent_id).encode("ascii")).digest() for node in nodes}
+    if use_hive and authenticated:
+        inboxes = [AuthenticatedPeerInbox(node,
+                    peer_keys={nodes[i].agent_id: demo_keys[nodes[i].agent_id] for i in neighbor_indices[idx]},
+                    schema=SYNTHETIC_VECTOR_SCHEMA, policy=policy) for idx, node in enumerate(nodes)]
+    elif use_hive:
+        inboxes = [PeerInbox(node, allowed_senders={nodes[i].agent_id for i in neighbor_indices[idx]},
+                             schema=SYNTHETIC_VECTOR_SCHEMA, policy=policy) for idx, node in enumerate(nodes)]
+    else:
+        inboxes = []
     pending: dict[int, list[tuple[int, bytes]]] = {}
     for step in range(steps):
         packets: list[tuple[int, bytes]] = []
         for idx, node in enumerate(nodes):
             if step >= idx * 4:
-                node.adapt_local([v + rng.gauss(0.0, 0.02) for v in target])
+                node.adapt_local([v + rng.gauss(0.0, 0.02) for v in targets[idx]])
                 if use_hive:
-                    packets.append((idx, encode(Message(SYNTHETIC_VECTOR_SCHEMA, step, node.broadcast()))))
+                    message = Message(SYNTHETIC_VECTOR_SCHEMA, step, node.broadcast())
+                    frame = encode_authenticated(message, key=demo_keys[node.agent_id]) if authenticated else encode(message)
+                    packets.append((idx, frame))
         if use_hive:
             delivery_step = step + delay_steps
             if delivery_step < steps:
@@ -75,7 +99,7 @@ def run_simulation(scenario: str, num_agents: int, steps: int, use_hive: bool, *
 
     errors = []
     for idx, node in enumerate(nodes):
-        truth = target if steps - 1 >= idx * 4 else [0.0] * dim
+        truth = targets[idx] if steps - 1 >= idx * 4 else [0.0] * dim
         errors.append(math.hypot(*(v - t for v, t in zip(node.latent, truth))) / math.sqrt(dim))
     return sum(errors) / len(errors)
 
@@ -99,16 +123,25 @@ def main() -> None:
     parser.add_argument("--packet-loss", type=float, default=0.0, help="per-link loss probability, 0–1")
     parser.add_argument("--delay-steps", type=int, default=0, help="fixed delivery delay in steps")
     parser.add_argument("--topology", choices=("full", "ring"), default="full")
+    parser.add_argument("--authenticated", action="store_true", help="exercise HMAC with public simulation-only keys")
+    parser.add_argument("--population", choices=("shared", "mixed"), default="shared")
+    parser.add_argument("--selective", action="store_true", help="require local observations and peer agreement")
+    parser.add_argument("--min-local-updates", type=positive_int, default=3)
+    parser.add_argument("--max-peer-rmse", type=float, default=0.15)
     args = parser.parse_args()
     try:
         solo_rmse = run_simulation(args.scenario, args.agents, args.steps, False, seed=args.seed,
-                                   packet_loss=args.packet_loss, delay_steps=args.delay_steps, topology=args.topology)
+                                   packet_loss=args.packet_loss, delay_steps=args.delay_steps, topology=args.topology, authenticated=args.authenticated, population=args.population,
+                                   selective=args.selective, min_local_updates=args.min_local_updates,
+                                   max_peer_rmse=args.max_peer_rmse)
         hive_rmse = run_simulation(args.scenario, args.agents, args.steps, True, seed=args.seed,
-                                   packet_loss=args.packet_loss, delay_steps=args.delay_steps, topology=args.topology)
+                                   packet_loss=args.packet_loss, delay_steps=args.delay_steps, topology=args.topology, authenticated=args.authenticated, population=args.population,
+                                   selective=args.selective, min_local_updates=args.min_local_updates,
+                                   max_peer_rmse=args.max_peer_rmse)
     except ValueError as exc:
         parser.error(str(exc))
     improvement = ((solo_rmse - hive_rmse) / solo_rmse) * 100.0 if solo_rmse > 0 else 0.0
-    print(f"Scenario: {args.scenario} | Agents: {args.agents} | Steps: {args.steps} | Seed: {args.seed} | Loss: {args.packet_loss} | Delay: {args.delay_steps} | Topology: {args.topology}")
+    print(f"Scenario: {args.scenario} | Agents: {args.agents} | Steps: {args.steps} | Seed: {args.seed} | Loss: {args.packet_loss} | Delay: {args.delay_steps} | Topology: {args.topology} | HMAC simulation: {args.authenticated} | Population: {args.population} | Selective: {args.selective}")
     print(f"  Solo mean final per-agent RMSE: {solo_rmse:.4f}")
     print(f"  Hive mean final per-agent RMSE: {hive_rmse:.4f}")
     print(f"  Relative change in RMSE       : {improvement:+.1f}% (positive is better)")
