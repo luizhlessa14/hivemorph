@@ -21,10 +21,23 @@ struct DynamicsResidual {
     float thrust_residual{};
 };
 
+enum class UpdateStatus { invalid_sample, initialized, updated };
+
+struct UpdateResult {
+    UpdateStatus status;
+    DynamicsResidual residual;
+};
+
 class OnlineSelfModel {
 public:
     explicit OnlineSelfModel(float learning_rate = 0.02f, float decay = 0.99f) noexcept;
+    // Valid dt is [0.0001, 1] seconds; an invalid sample changes no state.
+    // The first valid sample initializes history without estimating a residual.
+    UpdateResult update_checked(const TelemetrySample& sample) noexcept;
+    // Legacy API: returns zeros on invalid input and initialization.
     DynamicsResidual update(const TelemetrySample& sample) noexcept;
+    // Clears history, latent state and confidence while retaining configuration.
+    void reset() noexcept;
     std::array<float, kRotorCount> compute_compensation(
         const std::array<float, kRotorCount>& nominal_cmd) const noexcept;
     void merge_hive_prior(const std::array<float, kLatentDim>& peer_latent, float weight) noexcept;

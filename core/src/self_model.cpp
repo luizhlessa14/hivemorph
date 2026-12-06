@@ -20,7 +20,7 @@ OnlineSelfModel::OnlineSelfModel(float learning_rate, float decay) noexcept
     : learning_rate_(std::isfinite(learning_rate) ? std::clamp(learning_rate, 0.0f, 1.0f) : 0.02f),
       decay_(std::isfinite(decay) ? std::clamp(decay, 0.0f, 1.0f) : 0.99f) {}
 
-DynamicsResidual OnlineSelfModel::update(const TelemetrySample& sample) noexcept {
+UpdateResult OnlineSelfModel::update_checked(const TelemetrySample& sample) noexcept {
     DynamicsResidual residual{};
     // Reject the entire sample without changing history or model state.
     if (!std::isfinite(sample.dt_s) || sample.dt_s < kMinDt || sample.dt_s > kMaxDt ||
@@ -28,12 +28,12 @@ DynamicsResidual OnlineSelfModel::update(const TelemetrySample& sample) noexcept
         !all_finite(sample.motor_cmd) ||
         !std::all_of(sample.motor_cmd.begin(), sample.motor_cmd.end(),
                      [](float cmd) { return cmd >= 0.0f && cmd <= 1.0f; })) {
-        return residual;
+        return {UpdateStatus::invalid_sample, residual};
     }
     if (!initialized_) {
         prev_angular_rate_ = sample.angular_rate_rad_s;
         initialized_ = true;
-        return residual;
+        return {UpdateStatus::initialized, residual};
     }
 
     const float cmd_roll = (sample.motor_cmd[1] + sample.motor_cmd[2]) -
@@ -75,7 +75,18 @@ DynamicsResidual OnlineSelfModel::update(const TelemetrySample& sample) noexcept
     prev_angular_rate_ = sample.angular_rate_rad_s;
     error_norm += static_cast<double>(residual.thrust_residual) * residual.thrust_residual;
     confidence_ = static_cast<float>(std::clamp(1.0 / (1.0 + std::sqrt(error_norm)), 0.05, 1.0));
-    return residual;
+    return {UpdateStatus::updated, residual};
+}
+
+DynamicsResidual OnlineSelfModel::update(const TelemetrySample& sample) noexcept {
+    return update_checked(sample).residual;
+}
+
+void OnlineSelfModel::reset() noexcept {
+    initialized_ = false;
+    prev_angular_rate_.fill(0.0f);
+    latent_.fill(0.0f);
+    confidence_ = 0.05f;
 }
 
 std::array<float, kRotorCount> OnlineSelfModel::compute_compensation(
