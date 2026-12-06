@@ -96,3 +96,16 @@ A bounded C++ spectral aggregator and authenticated raw-residual input are avail
 3. Strengthen C++ validation/gap behavior and cross-language schema semantics before integration.
 4. Extend physical and network models, but do not substitute simulation for real validation.
 5. Record unresolved risks: unobservable individual faults, neural drift, negative transfer, spoofing/replay, timing failures and unsafe actuation. Assign owners and explicit review criteria before progressing toward hardware.
+
+## Continuidade — HiveMorph v2 Ar + Terra
+
+**Status: planejamento; não implementado nem validado como sistema v2.** Após um corte revisado da v0.1, a proposta evolui por capacidades compostas e preserva a barreira de ground truth, o núcleo C++ limitado e a separação entre estado local e produtos compartilháveis. As limitações e critérios em aberto da v0.1 acima permanecem aplicáveis; nenhuma fase implica prontidão para voo ou autossustentabilidade garantida.
+
+Os contratos, hipóteses, ameaças, metas numéricas, testes e exclusões de cada PR estão na [arquitetura do ecossistema HiveMorph v2](ecosystem-architecture.md):
+
+1. **V2.1:** descritor de morfologia com ABI retrocompatível, bateria acoplada à dinâmica e vento, e geração solar básica; usar margem conservadora enquanto velocidade do ar não for observável/validada.
+2. **V2.2:** dinâmica terrestre, bases solares móveis e handoff autenticado de missão persistente, com fallback sob partição.
+3. **V2.3:** cargueiros e reparadores, trocas modulares e resgate com verificação física e conservação.
+4. **V2.4:** transição Ar-Terra, mapas de vento/solo/solar e replay 3D WebGL read-only proposto.
+
+Cada fase é um PR pequeno, opt-in, com suíte v0.1 intacta, avaliação pareada e critérios verificáveis; gates não medidos ou não atingidos permanecem abertos. O protótipo RBF atual não é um campo de velocidade do ar integrado ao controle, e os mecanismos v1 não fornecem anti-replay durável; as adaptações são pré-requisitos, não resultados entregues.
