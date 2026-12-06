@@ -20,6 +20,13 @@ struct SpectralResult {
     std::size_t samples{};
 };
 
+// Optional full eigensystems, axis / mode / node. Signs and bases within
+// degenerate eigenspaces are arbitrary.
+struct SpectralModes {
+    std::array<std::array<double, kMaxDrones>, 3> eigenvalues{};
+    std::array<std::array<std::array<double, kMaxDrones>, kMaxDrones>, 3> modes{};
+};
+
 // Simulation/research only. Input must be synchronous, uniformly sampled,
 // independent noise with a calibrated per-axis sigma; no mean removal.
 class SpectralFilter {
@@ -30,6 +37,8 @@ public:
     void reset() noexcept;
     // Input layout [node][axis], no missing values. 0 warming, 1 ready, -1 invalid.
     int update(const double* values, std::size_t count, SpectralResult& result) noexcept;
+    int update(const double* values, std::size_t count, SpectralResult& result,
+               SpectralModes* modes) noexcept;
 private:
     std::size_t n_, t_, cursor_{}, filled_{};
     std::array<double, 3> sigma_;

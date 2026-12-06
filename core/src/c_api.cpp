@@ -10,9 +10,10 @@
 struct hm_model { hivemorph::OnlineSelfModel value; hm_model(float lr, float decay) : value(lr, decay) {} };
 struct hm_spectral {
     hivemorph::SpectralFilter value;
+    size_t nodes;
     hm_spectral(size_t n, size_t t, const std::array<double,3>& sigma,
                 double c, double alpha, double local, double kappa)
-        : value(n, t, sigma, c, alpha, local, kappa) {}
+        : value(n, t, sigma, c, alpha, local, kappa), nodes(n) {}
 };
 struct hm_rbf { hivemorph::RbfField value; explicit hm_rbf(hivemorph::RbfConfig cfg) : value(cfg) {} };
 extern "C" {
@@ -68,11 +69,8 @@ int hm_spectral_reset(hm_spectral* model) {
     model->value.reset();
     return 0;
 }
-int hm_spectral_update(hm_spectral* model, const double* values, size_t count, hm_spectral_result* output) {
-    if (!model || !values || !output) return HM_ERROR;
-    hivemorph::SpectralResult result{};
-    const int status=model->value.update(values, count, result);
-    if (status < 0) return HM_INVALID_SAMPLE;
+// Shared export keeps legacy output bytes and state semantics unchanged.
+static void export_spectral(const hivemorph::SpectralResult& result, hm_spectral_result* output) {
     std::copy(result.wind.begin(),result.wind.end(),output->wind);
     std::copy(result.largest.begin(),result.largest.end(),output->largest);
     std::copy(result.critical.begin(),result.critical.end(),output->critical);
@@ -82,6 +80,30 @@ int hm_spectral_update(hm_spectral* model, const double* values, size_t count, h
     std::copy(result.anomaly.begin(),result.anomaly.end(),output->anomaly);
     std::copy(result.quarantined.begin(),result.quarantined.end(),output->quarantined);
     output->samples=result.samples;
+}
+int hm_spectral_update(hm_spectral* model, const double* values, size_t count, hm_spectral_result* output) {
+    if (!model || !values || !output) return HM_ERROR;
+    hivemorph::SpectralResult result{};
+    const int status=model->value.update(values, count, result);
+    if (status < 0) return HM_INVALID_SAMPLE;
+    export_spectral(result,output);
+    return status;
+}
+int hm_spectral_update_modes(hm_spectral* model, const double* values, size_t count,
+                             hm_spectral_result* output, double* eigenvalues, size_t ne,
+                             double* modes, size_t nm) {
+    if (!model || !values || !output || !eigenvalues || !modes ||
+        ne!=3*model->nodes || nm!=3*model->nodes*model->nodes) return HM_ERROR;
+    hivemorph::SpectralResult result{};
+    hivemorph::SpectralModes eigensystem{};
+    const int status=model->value.update(values,count,result,&eigensystem);
+    if (status<0) return HM_INVALID_SAMPLE;
+    export_spectral(result,output);
+    const auto n=model->nodes;
+    for (size_t a=0;a<3;++a) for (size_t k=0;k<n;++k) {
+        eigenvalues[a*n+k]=eigensystem.eigenvalues[a][k];
+        for (size_t i=0;i<n;++i) modes[(a*n+k)*n+i]=eigensystem.modes[a][k][i];
+    }
     return status;
 }
 

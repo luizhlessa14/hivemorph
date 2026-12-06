@@ -38,6 +38,12 @@ HM_API int hm_spectral_reset(hm_spectral* filter);
 /* node-major xyz values, no missing samples. 0 warming, 1 ready, -1 invalid. */
 HM_API int hm_spectral_update(hm_spectral* filter, const double* values, size_t count,
                               hm_spectral_result* output);
+/* Optional extended update: outputs full eigensystems in axis-major,
+ * mode-major, node-major order. Counts must be 3*N and 3*N*N respectively.
+ * The original ABI and update are unchanged. During warmup these are zero. */
+HM_API int hm_spectral_update_modes(hm_spectral* filter, const double* values, size_t count,
+                                   hm_spectral_result* output, double* eigenvalues, size_t eigenvalue_count,
+                                   double* modes, size_t mode_count);
 /* Experimental acceleration-residual RBF; not a validated wind velocity estimator. */
 typedef struct hm_rbf hm_rbf;
 typedef struct hm_rbf_result { double mean[3], variance[3]; size_t used, active; } hm_rbf_result;

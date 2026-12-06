@@ -121,6 +121,13 @@ class SpectralUpdate:
     quarantined: tuple
 
 
+@dataclass(frozen=True)
+class SpectralModesUpdate:
+    spectral: SpectralUpdate
+    eigenvalues: tuple
+    modes: tuple  # axis, mode, node
+
+
 class SpectralFilter:
     """Owns a native bounded-window spectral filter; no ground-truth inputs."""
     def __init__(self, nodes, window, sigma, *, library=None, c_tw=2.0, alpha=0.5, local_max=2., kappa=3.):
@@ -161,6 +168,36 @@ class SpectralFilter:
                               ('wind','largest','critical','ipr','effective')),
                               tuple(out.local_fault[:self.nodes]), tuple(out.anomaly[:self.nodes]),
                               tuple(out.quarantined[:self.nodes]))
+
+    def update_with_modes(self, residuals):
+        """Update once and return full eigensystems; not a spatial classifier."""
+        if not self._handle:
+            raise RuntimeError('spectral filter is closed')
+        n = self.nodes
+        if len(residuals) != n or any(len(row) != 3 for row in residuals):
+            raise ValueError('expected N vectors of 3 residuals')
+        values = (ctypes.c_double * (3*n))(*(v for row in residuals for v in row))
+        eig = (ctypes.c_double * (3*n))()
+        modes = (ctypes.c_double * (3*n*n))()
+        out = _SpectralOutput()
+        try:
+            update_modes = self._lib.hm_spectral_update_modes
+        except AttributeError as exc:
+            raise RuntimeError('core library does not support spectral mode export') from exc
+        dp = ctypes.POINTER(ctypes.c_double)
+        update_modes.argtypes = [ctypes.c_void_p, dp, ctypes.c_size_t, ctypes.POINTER(_SpectralOutput),
+                                 dp, ctypes.c_size_t, dp, ctypes.c_size_t]
+        update_modes.restype = ctypes.c_int
+        status = update_modes(self._handle, values, len(values), ctypes.byref(out),
+                              eig, len(eig), modes, len(modes))
+        if status < 0:
+            raise ValueError('invalid spectral sample or eigensolver failed')
+        spectral = SpectralUpdate(status, out.samples, *(tuple(getattr(out, name)) for name in
+                                  ('wind', 'largest', 'critical', 'ipr', 'effective')),
+                                  tuple(out.local_fault[:n]), tuple(out.anomaly[:n]), tuple(out.quarantined[:n]))
+        return SpectralModesUpdate(spectral, tuple(tuple(eig[a*n+k] for k in range(n)) for a in range(3)),
+                                   tuple(tuple(tuple(modes[(a*n+k)*n+i] for i in range(n)) for k in range(n))
+                                         for a in range(3)))
 
     def reset(self):
         if not self._handle:

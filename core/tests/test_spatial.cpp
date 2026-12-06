@@ -38,4 +38,28 @@ int main() {
     std::sort(samples.begin(),samples.end());
     std::cout << "spatial graph n=32 mean " << mean << " us p99 " << samples[3959]
               << " us; new calls 0; checksum " << checksum << '\n';
+    // Joint spectral eigenmode export plus one spatial evaluation per axis.
+    // This is not yet the hybrid classifier, RBF or full pipeline.
+    constexpr std::size_t n=8, window=64;
+    SpectralFilter f(n,window,{1.,1.,1.},2.,.5,2.,3.);
+    SpectralResult sr{}; SpectralModes modes{};
+    std::array<std::array<double,n*3>,128> inputs{};
+    for (std::size_t t=0;t<inputs.size();++t)
+        for (std::size_t i=0;i<n*3;++i)
+            inputs[t][i]=std::sin(t*.371+i*.731)+.3*std::cos(t*.127*(i+1));
+    for (std::size_t i=0;i<window;++i)
+        if (f.update(inputs[i].data(),n*3,sr,&modes)<0) return 5;
+    before=allocations.load();
+    for (int i=0;i<4100;++i) {
+        auto a=std::chrono::steady_clock::now();
+        if (f.update(inputs[i%128].data(),n*3,sr,&modes)!=1) return 6;
+        for (std::size_t axis=0;axis<3;++axis)
+            if (!spatial_diagnostics(n,p.data(),modes.modes[axis][0].data(),z.data(),1,5,.01,r)) return 7;
+        auto b=std::chrono::steady_clock::now(); checksum+=r.dirichlet;
+        if (i>=100) samples[i-100]=std::chrono::duration<double,std::micro>(b-a).count();
+    }
+    if (allocations.load()!=before) return 8;
+    mean=0.; for (double t:samples) mean+=t; mean/=samples.size(); std::sort(samples.begin(),samples.end());
+    std::cout << "spectral plus 3 leading graph modes n=8 t=64 mean " << mean << " us p99 "
+              << samples[3959] << " us; new calls 0; checksum " << checksum << '\n';
 }

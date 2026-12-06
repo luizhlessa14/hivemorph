@@ -73,6 +73,10 @@ bool SpectralFilter::valid() const noexcept {
 void SpectralFilter::reset() noexcept { data_ = {}; cursor_ = filled_ = 0; anomaly_ = {}; }
 
 int SpectralFilter::update(const double* v, std::size_t count, SpectralResult& out) noexcept {
+    return update(v, count, out, nullptr);
+}
+
+int SpectralFilter::update(const double* v, std::size_t count, SpectralResult& out, SpectralModes* modes) noexcept {
     if (!valid() || !v || count != n_*3) return -1;
     for (std::size_t i=0; i<n_; ++i) for (std::size_t a=0; a<3; ++a)
         if (!std::isfinite(v[3*i+a]) || std::abs(v[3*i+a]/sigma_[a]) > 1e6) return -1;
@@ -83,6 +87,7 @@ int SpectralFilter::update(const double* v, std::size_t count, SpectralResult& o
         data_[a][cursor_][i] = v[3*i+a]/sigma_[a];
     cursor_=(cursor_+1)%t_; filled_=std::min(t_, filled_+1);
     out = {}; out.samples = filled_;
+    if (modes) *modes = {};
     if (filled_ < t_) return 0;
     const double sn=std::sqrt(static_cast<double>(n_)), st=std::sqrt(static_cast<double>(t_));
     const double crit=(st+sn)*(st+sn)/t_ + c_*(st+sn)*std::cbrt(1./st+1./sn)/t_;
@@ -99,6 +104,10 @@ int SpectralFilter::update(const double* v, std::size_t count, SpectralResult& o
             for (std::size_t a=0; a<3; ++a) data_[a][old_cursor] = old_column[a];
             cursor_ = old_cursor; filled_ = old_filled;
             return -1;
+        }
+        if (modes) for (std::size_t k=0;k<n_;++k) {
+            modes->eigenvalues[axis][k]=values[k];
+            for (std::size_t i=0;i<n_;++i) modes->modes[axis][k][i]=vectors[i][k];
         }
         out.largest[axis]=values[0]; out.critical[axis]=crit;
         for (std::size_t k=0; k<n_; ++k) {

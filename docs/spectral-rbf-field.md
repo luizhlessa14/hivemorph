@@ -87,3 +87,15 @@ iterations, the standalone graph routine measured mean 6.98 µs and p99 11.90 µ
 in one Release sandbox run (`hivemorph_spatial_tests`); it is not a full hybrid
 tick or a worst-case bound. Its test counted zero ordinary `operator new` calls
 in the measured loop, not a comprehensive allocation audit of the pipeline.
+
+`hm_spectral_update_modes` e `SpectralFilter.update_with_modes` exportam os
+autovalores e autovetores por eixo/modo/nó do mesmo Jacobi, sem alterar a ABI
+C antiga; fase de aquecimento retorna arrays zerados. Sinais dos autovetores
+são arbitrários, e autovalores repetidos podem gerar bases diferentes. Testes
+comparam projetores e energia de Dirichlet com NumPy, não a identidade do
+vetor. Essa exportação **não classifica** modos nem integra a política de
+admissão. Um teste Release (N=8, T=64, 100 warmups e 4000 atualizações) do
+espectral mais um cálculo espacial por eixo dos modos líderes mediu média
+20,69 µs e p99 34,87 µs, com zero chamadas ordinárias de `operator new`
+contadas no laço. Não inclui todos os modos, RBF, Python, rede, nem garante
+que não haja `malloc` ou um limite de pior caso; veja `hivemorph_spatial_tests`.
