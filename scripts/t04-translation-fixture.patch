@@ -1,0 +1,44 @@
+--- a/sim/quad3d_control.py
++++ b/sim/quad3d_control.py
+@@ -38 +38 @@
+-                                gravity_m_s2=9.80665, target_xy=(0., 0.)):
++                                gravity_m_s2=9.80665, target_xy=(0., 0.), target_velocity_xy=(0., 0.)):
+@@ -46 +46 @@
+-    if len(target_xy) != 2 or any(not math.isfinite(x) for x in target_xy):
++    if len(target_xy) != 2 or len(target_velocity_xy) != 2 or any(not math.isfinite(x) for x in (*target_xy, *target_velocity_xy)):
+@@ -49,2 +49,2 @@
+-    ax = clamp(-1.2*(state.position_m[0]-target_xy[0]) - 1.8*state.velocity_m_s[0] - clamp(wind_accel[0], -2., 2.), -4., 4.)
+-    ay = clamp(-1.2*(state.position_m[1]-target_xy[1]) - 1.8*state.velocity_m_s[1] - clamp(wind_accel[1], -2., 2.), -4., 4.)
++    ax = clamp(-1.2*(state.position_m[0]-target_xy[0]) - 1.8*(state.velocity_m_s[0]-target_velocity_xy[0]) - clamp(wind_accel[0], -2., 2.), -4., 4.)
++    ay = clamp(-1.2*(state.position_m[1]-target_xy[1]) - 1.8*(state.velocity_m_s[1]-target_velocity_xy[1]) - clamp(wind_accel[1], -2., 2.), -4., 4.)
+@@ -65 +65 @@
+-                     target_xy=(0., 0.)):
++                     target_xy=(0., 0.), target_velocity_xy=(0., 0.)):
+@@ -69 +69 @@
+-                                                            gravity_m_s2=p.gravity_m_s2, target_xy=target_xy)
++                                                            gravity_m_s2=p.gravity_m_s2, target_xy=target_xy, target_velocity_xy=target_velocity_xy)
+--- a/sim/run_integrated.py
++++ b/sim/run_integrated.py
+@@ -112 +112 @@
+-    if formation not in ("hover", "column", "isolated_scout"):
++    if formation not in ("hover", "column", "isolated_scout", "translating_column"):
+@@ -162 +162,2 @@
+-    environment_field = WindField(kind=environment, seed=seed, base_force_n=wind_force)
++    environment_field = WindField(kind=environment, seed=seed, base_force_n=wind_force,
++                                  advection_m_s=(0.,0.,0.) if formation == "translating_column" else (.5,0.,0.))
+@@ -170,0 +172 @@
++                 [(-2.,0.),(-3.2,0.),(-4.4,0.),(-5.6,0.)] if formation == "translating_column" else
+@@ -172 +174,4 @@
+-    states = [replace(hover_state(p), position_m=(*target_xy[i],1.)) for i in range(agents)]
++    target_origins = tuple(target_xy)
++    target_velocity_xy = (.7,0.) if formation == "translating_column" else (0.,0.)
++    states = [replace(hover_state(p), position_m=(*target_xy[i],1.),
++                      velocity_m_s=(*target_velocity_xy,0.)) for i in range(agents)]
+@@ -207,0 +213,2 @@
++            if formation == "translating_column":
++                target_xy = [(origin[0]+target_velocity_xy[0]*(tick+1)*dt, origin[1]) for origin in target_origins]
+@@ -240 +247 @@
+-                                                      max_tilt_rad=math.radians(max_tilt_deg), target_xy=target_xy[i])
++                                                      max_tilt_rad=math.radians(max_tilt_deg), target_xy=target_xy[i], target_velocity_xy=target_velocity_xy)
+@@ -391,0 +399 @@
++                        "processed_time_s": x.last_processed*dt,

@@ -170,7 +170,7 @@ def test_fault_sample_does_not_publish_invalid_z():
     assert fault and residual[2] == 0 and residual[0] != 0 and residual[1] != 0
 
 
-def test_soft_gate_per_axis_and_persistent_validated_field():
+def test_soft_gate_per_axis_with_bulk_lock_and_z_isolation():
     from types import SimpleNamespace
     inbox = HybridWindInbox.__new__(HybridWindInbox)
     inbox.index = 0
@@ -179,23 +179,24 @@ def test_soft_gate_per_axis_and_persistent_validated_field():
     prediction = SimpleNamespace(used_axis=(2, 2, 2), recent_validated_axis=(2, 2, 2),
                                  mean=(2., .01, 1.), variance=(.01, .01, .01))
     actual = inbox.correction(prediction)
-    assert actual[0] == pytest.approx(.1*2*(1-1.8*.1/(2+1e-12))/1.01)
+    assert actual[0] == pytest.approx(.1*2*(1-3.*.1/(2+1e-12))/1.01)
     assert actual[1] == 0.
-    assert actual[2] == pytest.approx(.1*(1-2.5*.1/(1+1e-12))/1.01)
+    assert inbox.correction(prediction, local=(2., 0., 0.))[0] == 0.
+    assert actual[2] == 0.  # Z is isolated even for a smooth, high-SNR mode.
     assert inbox.correction(prediction, axis_valid=(True, True, False))[2] == 0.
     inbox.last_result.local_fault = (True,)
     assert inbox.correction(prediction)[2] == 0.
     inbox.last_result.local_fault = (False,)
     # Continuous onset around the XY threshold; no hard jump at k*std.
-    prediction.mean = (1.8*.1-1e-6, .01, 1.)
+    prediction.mean = (3.*.1-1e-6, .01, 1.)
     assert inbox.correction(prediction)[0] == 0.
-    prediction.mean = (1.8*.1+1e-6, .01, 1.)
+    prediction.mean = (3.*.1+1e-6, .01, 1.)
     assert 0. < inbox.correction(prediction)[0] < 2e-7
     prediction.mean = (2., .01, 1.)
     inbox.last_result = SimpleNamespace(status=1, largest=(1., 1., 1.), critical=(1., 1., 1.),
                                         local_fault=(False,), regime=((0,), (0,), (0,)))
-    # Validated recent anchors preserve XY despite bulk, but Z needs smooth mode.
-    assert inbox.correction(prediction)[0] == actual[0]
+    # Recent validated anchors never override the spectral bulk lock.
+    assert inbox.correction(prediction)[0] == 0.
     assert inbox.correction(prediction)[2] == 0.
     prediction.recent_validated_axis = (0, 0, 0)
     assert inbox.correction(prediction) == (0., 0., 0.)
@@ -276,3 +277,17 @@ def test_masked_scout_cap_and_persistent_contradiction(core_library):
         second = filt.update(positions, residual, [False]*3, .3)
         assert not first.suspicious[2] and first.gamma[2] == .35
         assert second.suspicious[2] and second.gamma[2] == 0
+
+
+def test_spatial_lookahead_uses_measured_velocity_at_current_time():
+    from types import SimpleNamespace
+    inbox = HybridWindInbox.__new__(HybridWindInbox)
+    calls = []
+    inbox.last_result = SimpleNamespace(status=1)
+    inbox.index = 2
+    inbox.dt = .02
+    inbox.filter = SimpleNamespace(predict=lambda owner, position, timestamp: calls.append((owner, position, timestamp)) or 'ok')
+    assert inbox.predict_future((1., 2., 3.), (.5, -1., .25), 30, .4) == 'ok'
+    assert calls[0][0] == 2
+    assert calls[0][1] == pytest.approx((1.2, 1.6, 3.1))
+    assert calls[0][2] == pytest.approx(.6)

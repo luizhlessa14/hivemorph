@@ -109,7 +109,7 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     """
     if type(seed) is not int or type(use_hive) is not bool or type(adaptive) is not bool:
         raise ValueError("seed must be an integer and use_hive/adaptive must be boolean")
-    if formation not in ("hover", "column", "isolated_scout"):
+    if formation not in ("hover", "column", "isolated_scout", "translating_column"):
         raise ValueError("invalid research formation")
     if formation != "hover" and agents != 4:
         raise ValueError("research formations require four agents")
@@ -159,7 +159,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
         raise ValueError("send_interval must be an integer in [1, 100]")
 
     p = QuadParams()
-    environment_field = WindField(kind=environment, seed=seed, base_force_n=wind_force)
+    environment_field = WindField(kind=environment, seed=seed, base_force_n=wind_force,
+                                  advection_m_s=(0.,0.,0.) if formation == "translating_column" else (.5,0.,0.))
     ids = [f"uav-{i}" for i in range(agents)]
     # Public deterministic test keys. They provide no real network security.
     keys = {name: hashlib.sha256(("PUBLIC-SIMULATION-ONLY:" + name).encode()).digest() for name in ids}
@@ -168,8 +169,12 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
     links = random.Random(seed ^ 0x48495645)
     target_xy = ([(0.,0.)]*agents if formation == "hover" else
                  [(0.,0.),(.8,0.),(1.6,0.),(2.4,0.)] if formation == "column" else
+                 [(-2.,0.),(-3.2,0.),(-4.4,0.),(-5.6,0.)] if formation == "translating_column" else
                  [(-4.6,0.),(.5,0.),(1.5,0.),(2.5,0.)])
-    states = [replace(hover_state(p), position_m=(*target_xy[i],1.)) for i in range(agents)]
+    target_origins = tuple(target_xy)
+    target_velocity_xy = (.7,0.) if formation == "translating_column" else (0.,0.)
+    states = [replace(hover_state(p), position_m=(*target_xy[i],1.),
+                      velocity_m_s=(*target_velocity_xy,0.)) for i in range(agents)]
     estimators = [ResidualEstimator3D(p, seed*101+i) for i in range(agents)]
     wind_nodes = [HiveNode(name, [0.,0.,0.], learning_rate=0.12) for name in ids]
     inboxes = [RobustWindInbox(node, peer_keys={name: keys[name] for name in ids if name != node.agent_id})
@@ -205,6 +210,8 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
             # isolated scout within neighbor range after the event starts.
             if formation == "isolated_scout" and event:
                 target_xy[0] = (-1.5,0.)
+            if formation == "translating_column":
+                target_xy = [(origin[0]+target_velocity_xy[0]*(tick+1)*dt, origin[1]) for origin in target_origins]
             for i in range(agents):
                 true_wind = (environment_field.force(states[i].position_m, (tick-100)*dt)
                              if event and scenario in ("wind", "rotor_wind", "heterogeneous") else (0.,0.,0.))
@@ -232,12 +239,12 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                             inbox.prediction_count += 1
                             local_sample = hybrid_samples[i]
                             valid_z = local_sample is not None and not local_sample[1]
-                            correction = inbox.correction(forecast, axis_valid=(True, True, valid_z))
+                            correction = inbox.correction(forecast, axis_valid=(True, True, valid_z), local=wind_est)
                             wind_est = tuple(wind_est[a]+correction[a] for a in range(3))
                             for a in range(3):
                                 inbox.fusion_count[a] += abs(correction[a]) > 1e-12
                 command, saturated = baseline_control(p, observation, gyro[i], predicted_health, wind_est,
-                                                      max_tilt_rad=math.radians(max_tilt_deg), target_xy=target_xy[i])
+                                                      max_tilt_rad=math.radians(max_tilt_deg), target_xy=target_xy[i], target_velocity_xy=target_velocity_xy)
                 before = states[i]
                 result = step(p, before, command, true_health, true_wind, dt)
                 states[i] = result.state
@@ -389,6 +396,7 @@ def simulate(*, seed: int, use_hive: bool, library: str | Path | None = None, ag
                     "hybrid_diagnostics": [None if x is None or x.last_result is None else {
                         "largest": list(x.last_result.largest), "critical": list(x.last_result.critical),
                         "effective": list(x.last_result.effective), "anchors": x.last_result.anchors,
+                        "processed_time_s": x.last_processed*dt,
                         "degree": list(x.last_result.degree), "gamma": list(x.last_result.gamma),
                         "suspicious": list(x.last_result.suspicious),
                         "pending_scout": list(x.last_result.pending_scout),

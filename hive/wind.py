@@ -301,32 +301,29 @@ class HybridWindInbox:
                                         zip(self.ever_suspicious, self.last_result.suspicious)]
         self.pending = {seq: col for seq, col in self.pending.items() if seq > self.last_processed}
 
-    def correction(self, forecast, *, axis_valid=(True, True, True), k_snr_xy=1.8, k_snr_z=2.5):
-        """Soft residual feedforward, not a calibrated or flight-safe controller.
+    def correction(self, forecast, *, axis_valid=(True, True, True), local=(0., 0., 0.), k_snr_xy=3., k_snr_z=2.5):
+        """Experimental XY soft feedforward: bulk is always an exact zero.
 
-        A fresh, uncapped peer anchor with posterior variance below the prior
-        can retain a stable field after its spectral innovation returns to bulk.
-        Z additionally requires an explicitly smooth above-edge spatial mode and
-        a reliable local actuator hypothesis; callers supply local axis_valid.
+        Vertical RBF feedforward is deliberately isolated from the controller,
+        including when local mixer data suggest a rotor fault. The field and Z
+        diagnostics remain available; enabling Z requires separate validation.
         """
         result = self.last_result
         if result is None or result.status != 1:
             return (0., 0., 0.)
         correction = []
-        for axis in range(3):
-            recent = forecast.recent_validated_axis[axis] > 0 and forecast.variance[axis] < 1. - 1e-12
+        for axis in range(2):
             eligible = (axis_valid[axis] and forecast.used_axis[axis] > 0 and
-                        (result.largest[axis] > result.critical[axis] or recent))
-            if axis == 2:
-                eligible = eligible and not result.local_fault[self.index] and 1 in result.regime[2]
+                        result.largest[axis] > result.critical[axis])
             if not eligible:
                 correction.append(0.)
                 continue
             mean, std = forecast.mean[axis], math.sqrt(forecast.variance[axis])
-            k = k_snr_z if axis == 2 else k_snr_xy
-            w_ff = mean * max(0., 1. - k*std/(abs(mean)+1e-12))
-            correction.append(max(-.2, min(.2, .10*w_ff/(1.+forecast.variance[axis]))))
-        return tuple(correction)
+            shrink = max(0., 1. - k_snr_xy*std/(abs(mean)+1e-12))
+            # Blend toward the field rather than adding it on top of the local
+            # acceleration estimate; fade the whole correction smoothly to 0.
+            correction.append(max(-.2, min(.2, .10*shrink*(mean-local[axis])/(1.+forecast.variance[axis]))))
+        return (*correction, 0.)
 
     def predict_future(self, position, velocity, tick, horizon=.2):
         """LODO forecast from measured navigation only; caller bounds correction."""
@@ -336,6 +333,6 @@ class HybridWindInbox:
             return None
         future = tuple(position[i] + horizon*velocity[i] for i in range(3))
         try:
-            return self.filter.predict(self.index, future, tick*self.dt+horizon)
+            return self.filter.predict(self.index, future, tick*self.dt)
         except ValueError:
             return None  # invalid or out-of-bounds navigation: local fallback

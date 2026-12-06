@@ -143,19 +143,18 @@ alignment, not a validated sensor synchronization guarantee. Peer fault flags ca
 about. A receiver waits for complete synchronized columns, never fills missing
 values, and uses each receiver's local noise calibration for all peers. High
 loss can prevent warming; expired data falls back to local control. Experimental
-lookahead uses measured position/velocity 0.2 s ahead and excludes the receiver's
-own anchors. For each axis, `w_ff = mean * max(0, 1-k*sqrt(variance)/(abs(mean)+1e-12))`,
-with k=1.8 for XY and 2.5 for Z. The controller adds `0.10*w_ff/(1+variance)`
-to the local estimate, capped per axis at 0.2 m/s². This additive rule may double
-count an already learned local estimate; its effects must be measured, not assumed safe.
-An axis is eligible if it has anchors and either lambda is above the spectral
-edge or its variance is below the unit prior and it has an uncapped, accepted
-anchor no more than two seconds old at query time. Acceptance/gamma is heuristic,
-not a certificate of honesty. Z additionally requires an above-edge `smooth`
-mode and a locally reliable actuator hypothesis. Ineligible axes are zero;
-soft thresholding is continuous at the SNR boundary, but cannot guarantee zero
-in every healthy noisy realization. In the measured healthy experiment it did
-not: see below. Horizontal or vertical corrections can affect altitude indirectly.
+lookahead evaluates `(p + v*0.2, t)` from measured navigation, excludes the
+receiver's own anchors, and does **not** shift time without an identified field
+advection velocity. XY correction is exactly zero in the spectral bulk, including
+when recent anchors have low posterior variance. Outside the bulk, it uses a
+continuous soft factor `max(0, 1-3*sqrt(variance)/(abs(mean)+1e-12))`, applied
+to the difference between the field and local estimates, and is bounded by
+0.2 m/s² after gain 0.10/(1+variance). This avoids simply adding the full field
+on top of an already learned local estimate. Z RBF feedforward is deliberately
+isolated from the altitude controller; rotor-fault Z remains masked from the
+field. This does not guarantee zero indirect altitude transfer, because XY can
+change attitude and vertical dynamics. The prior 0b198be policy is historical,
+not the active policy; see the comparison below.
 
 For XY anomalous modes, iterative peeling recomputes robust divergence, the
 normalized restricted eigenvector and graph energy after each removal. It stops
@@ -272,4 +271,61 @@ cmake --build /tmp/t04-after-build --parallel
 python -m scripts.run_mvp_demo --library /tmp/t04-after-build/libhivemorph_c_api.so --output build/t04-after --seeds 5 --agents 4 --steps 300 --hybrid --no-replay
 python -m scripts.run_t04_formations --library /tmp/t04-after-build/libhivemorph_c_api.so --output build/t04-after-formations.json
 python -m scripts.run_t04_heterogeneous --library /tmp/t04-after-build/libhivemorph_c_api.so --output build/t04-after-heterogeneous.json
+```
+
+## Caminho A — atualização e gate não atendido
+
+O peeling, `E_dir` e Dual-Speed do núcleo C++ de `0b198be` não foram modificados. A trava MP foi restaurada por eixo em XY; Z-RBF ficou isolado da malha de altitude inclusive sob suspeita de rotor. Há novo teste de consulta `(p + v*dt_look, t)` com navegação medida, em vez de `(p + v*dt_look, t + dt_look)`. RBF continua com advecção zero. Num hover com `v≈0`, isso não permite antecipar rajada móvel: estimar velocidade de advecção online, sem verdade, fica para trabalho futuro da v2.
+
+O benchmark agora inclui coluna **em translação** numa rajada estacionária: referências de x iniciais -2, -3,2, -4,4 e -5,6 m, velocidade planejada +0,7 m/s, e centro de bolsão estacionário com offset determinístico por seed. Os setpoints são missão predefinida; o controlador recebe apenas navegação ruidosa, não o campo ou o centro reais. São 5 seeds, 4 veículos, dt=0,02 s, 500 passos, evento no passo 100, perda de 20%, atraso 0–12 passos, envio a cada 5 passos e janela 8. Na configuração final 5/5 scouts cruzaram o centro antes dos três seguidores; em 5/5 houve snapshot a 25 Hz de âncora de scout admitida, a partir de coluna processada entre o cruzamento do scout e o do primeiro seguidor. A checagem de cruzamento usa verdade **somente no scoring posterior**, não no controle; snapshots não provam todas as propriedades entre amostras. A separação de 1,2 m foi escolhida após um ensaio exploratório de 0,7 m em que a primeira confirmação de âncora antes do seguidor não foi observada; as três versões abaixo usaram o mesmo cenário final, sem alegação de validação independente de generalização.
+
+### Comparação pareada: `771e5fc` / `0b198be` / atual
+
+Seis cenários hover, seeds 0–4 e 300 passos; cada célula é RMSE de trajetória / altitude do híbrido em m. A contagem de regressões é por agente honesto contra solo, tolerância 1e-9 m. As versões anteriores foram executadas com as mesmas sementes e o código de então.
+
+| Cenário | 771e5fc | 0b198be | Atual | Regressões trajetória / altitude atuais |
+| --- | --- | --- | --- | --- |
+| Saudável | 0.002146056 / 0.000308448 | 0.002142627 / 0.000308448 | 0.002146056 / 0.000308448 | 0/20 / 0/20 |
+| Cisalhamento | 0.079241825 / 0.050857362 | 0.078732574 / 0.050856623 | 0.079241825 / 0.050857362 | 0/20 / 0/20 |
+| Vórtice | 0.101482532 / 0.050564119 | 0.096932675 / 0.050568976 | 0.101482531 / 0.050564119 | 0/20 / 0/20 |
+| Rajada móvel, hover sem coluna | 0.244074438 / 0.076088913 | 0.256374341 / 0.076116197 | 0.244187211 / 0.076089458 | 0/20 / 0/20 |
+| Cisalhamento + rotor | 0.487304874 / 0.077785363 | 0.487219028 / 0.077785153 | 0.487305067 / 0.077785364 | 0/20 / 0/20 |
+| Cisalhamento + insider invertido | 0.079969258 / 0.051299990 | 0.079157164 / 0.051184197 | 0.079778813 / 0.051300027 | 2/15 / 8/15 |
+
+No caso com rotor, a altitude média do drone avariado antes/em `0b198be`/agora é 0.127623396 / 0.127623341 / 0.127623396 m; no cenário sem atacante houve 0/60 pares honestos ever-suspeitos. No insider invertido houve 0/30 pares honestos suspeitos e 15/15 pares do atacante identificados nas três versões. Os pares são receiver–peer–seed, não observações independentes; 0/30 não prova segurança. A transferência Z **não é zero em todos os cenários**: ataque invertido atual 8/15 e falhas heterogêneas + cisalhamento 1/20 em comparação pareada contra solo, mesmo sem injeção vertical direta. Os desvios de altitude no ataque são pequenos, mas não serão escondidos ou removidos por tolerância maior.
+
+### Seguidores: pico e RMSE horizontal na coluna estacionária
+
+Picos e RMSEs são por seguidor, medidos nas posições de auditoria a 25 Hz desde o evento e depois calculada a média de 15 pares seguidor–seed. `hive` é a agregação robusta homogênea existente, não um comparador RBF uniforme independente. O horizonte 0,2 s é espacial apenas na versão atual; versões antigas usavam também deslocamento temporal.
+
+| Versão | Solo pico / RMSE | Hive homogêneo pico / RMSE | Híbrido horizonte 0 pico / RMSE | Híbrido horizonte 0,2 s pico / RMSE |
+| --- | --- | --- | --- | --- |
+| 771e5fc | 0.257677037 / 0.151351831 | 0.253677868 / 0.152893418 | 0.257683028 / 0.151352431 | 0.257685407 / 0.151327440 |
+| 0b198be | 0.257677037 / 0.151351831 | 0.253677868 / 0.152893418 | 0.346500317 / 0.211854894 | 0.342026537 / 0.210478881 |
+| Atual | 0.257677037 / 0.151351831 | 0.253677868 / 0.152893418 | 0.257682520 / 0.151330917 | 0.257690833 / 0.151343681 |
+
+O horizonte atual piorou o pico em **0.000008313 m** e o RMSE em **0.000012764 m** versus horizonte zero: não há ganho mensurável no cenário final. Tentativa inicial aditiva em espaçamento 0,7 m piorou o pico e não demonstrou âncora prévia; mistura suave para evitar dupla contagem no espaçamento final continuou pior; teste exploratório com horizonte 0,5 s também piorou o pico (0.257701636 vs 0.257682520 m), embora o RMSE tenha sido 0.151328484 vs 0.151330917 m. Nenhum resultado anterior foi substituído por um mais favorável; com três tentativas sem cumprir o ganho e o disjuntor ativo, parar. Os valores são determinísticos de simulação e muito menores que o ruído de posição de 0,002 m; não representam evidência de voo.
+
+No ensaio separado de batedor isolado adversário, atual: 0/30 suspeitas honestas e 15/15 suspeitas do atacante com grau de vizinhança positivo. O cap foi observado em 4/5 seeds nos snapshots de 25 Hz, sem violação observada; na quinta seed não se comprovou o cap durante isolamento. `T03/T04` continuam `[!]`: o ganho de lookahead falhou, o critério histórico de zero transferência Z não vale no ataque/heterogêneo e não existe comparador RBF uniforme independente. Não abrir T05–T10 automaticamente enquanto os dois gates não forem fechados.
+
+Validação local: Release CTest 7/7, pytest 216/216, paridade NumPy `atol<=1e-8`, instrumentação Linux de zero `new`/`malloc`/`calloc`/`realloc` nos loops testados, inclusive peeling ativo. N=8/T=16, 48 âncoras, 1.000 updates + predict após aquecimento: média 464,359 µs, p99 493,558 µs. Não inclui Python/rede nem é pior caso; CI remoto não foi verificado para esta alteração.
+
+Reproduzir versões anteriores sem mudar branch (as correções abaixo introduzem **somente** formação/observador de benchmark):
+
+```sh
+mkdir -p /tmp/path-a-771 /tmp/path-a-0b
+git archive 771e5fc | tar -x -C /tmp/path-a-771
+patch -d /tmp/path-a-771 -p1 < scripts/t04-baseline-formations.patch
+patch -d /tmp/path-a-771 -p1 < scripts/t04-translation-fixture.patch
+git archive 0b198be | tar -x -C /tmp/path-a-0b
+patch -d /tmp/path-a-0b -p1 < scripts/t04-translation-fixture.patch
+cmake -S /tmp/path-a-771/core -B /tmp/path-a-build-771 -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/path-a-build-771 --parallel
+cmake -S /tmp/path-a-0b/core -B /tmp/path-a-build-0b -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/path-a-build-0b --parallel
+PYTHONPATH=/tmp/path-a-771 python scripts/run_t04_formations.py --library /tmp/path-a-build-771/libhivemorph_c_api.so --output build/path-a-771-translation-final.json --seeds 5 --steps 500 --formation translating_column
+PYTHONPATH=/tmp/path-a-0b python scripts/run_t04_formations.py --library /tmp/path-a-build-0b/libhivemorph_c_api.so --output build/path-a-0b-translation-final.json --seeds 5 --steps 500 --formation translating_column
+cmake -S core -B /tmp/path-a-current-build -DCMAKE_BUILD_TYPE=Release && cmake --build /tmp/path-a-current-build --parallel
+python -m scripts.run_t04_formations --library /tmp/path-a-current-build/libhivemorph_c_api.so --output build/path-a-final-translation.json --seeds 5 --steps 500 --formation translating_column
+python -m scripts.run_mvp_demo --library /tmp/path-a-current-build/libhivemorph_c_api.so --output build/path-a-blend --seeds 5 --agents 4 --steps 300 --hybrid --no-replay
+python -m scripts.run_t04_formations --library /tmp/path-a-current-build/libhivemorph_c_api.so --output build/path-a-blend-scout.json --seeds 5 --steps 400 --formation isolated_scout
+python -m scripts.run_t04_heterogeneous --library /tmp/path-a-current-build/libhivemorph_c_api.so --output build/path-a-blend-heterogeneous.json
 ```

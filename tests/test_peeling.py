@@ -157,3 +157,42 @@ def test_neighborhood_budget_stops_peeling_before_second_removal(core_library):
     removed, initial, final = native(core_library, p, mode, np.array([0., 0., 0., 10., 20.]))
     assert removed.tolist() == [False, False, False, False, True]
     assert initial > .35 and final > .35  # budget, not a falsely smooth remainder
+
+
+def test_translating_column_stationary_pocket_uses_navigation_observations(core_library, monkeypatch):
+    from dataclasses import asdict
+    import sim.run_integrated as pipeline
+    from sim.wind_field import WindField
+    frames, observed_velocities, centers = [], [], []
+    nav, field_force = pipeline.sample_navigation, WindField.force
+
+    def sample(*args, **kwargs):
+        observation, motors = nav(*args, **kwargs)
+        observed_velocities.append(observation.velocity_m_s)
+        return observation, motors
+
+    def force(self, position, elapsed):
+        centers.append((self.center(elapsed), self.advection_m_s))
+        return field_force(self, position, elapsed)
+
+    monkeypatch.setattr(pipeline, 'sample_navigation', sample)
+    monkeypatch.setattr(WindField, 'force', force)
+    kwargs = dict(seed=3, use_hive=False, library=core_library, agents=4, steps=120,
+                  scenario='wind', environment='gust', formation='translating_column')
+    without = asdict(pipeline.simulate(**kwargs))
+    observed_velocities.clear(); centers.clear()
+    with_observer = asdict(pipeline.simulate(**kwargs, visualization_sink=frames.append))
+    assert with_observer == without
+    assert centers and all(c == centers[0][0] and v == (0., 0., 0.) for c, v in centers)
+    assert len(observed_velocities) >= 4*120 and min(v[0] for v in observed_velocities) > 0.
+    assert frames[0]['planned_targets_xy'][0][0] > frames[0]['planned_targets_xy'][1][0]
+    assert frames[-1]['planned_targets_xy'][0][0] > frames[0]['planned_targets_xy'][0][0]
+
+
+def test_translating_column_scout_crosses_and_anchors_before_first_follower(core_library):
+    from scripts.run_t04_formations import run_one
+    result = run_one(0, 'hybrid', 'translating_column', core_library, 500, .2)
+    times = result['center_crossing_s']
+    assert all(t is not None for t in times)
+    assert times == sorted(times) and times[0] < times[1]
+    assert result['scout_anchor_between_crossings']

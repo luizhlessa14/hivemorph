@@ -35,7 +35,7 @@ class KinematicMeasurement:
 
 
 def desired_horizontal_attitude(state, wind_accel=(0., 0., 0.), *, max_tilt_rad=math.radians(25),
-                                gravity_m_s2=9.80665, target_xy=(0., 0.)):
+                                gravity_m_s2=9.80665, target_xy=(0., 0.), target_velocity_xy=(0., 0.)):
     """Position PD + bounded wind feedforward, rotated using measured yaw."""
     if not math.isfinite(max_tilt_rad) or not 0 < max_tilt_rad <= math.radians(45):
         raise ValueError("max tilt must be in (0, 45] degrees")
@@ -43,11 +43,11 @@ def desired_horizontal_attitude(state, wind_accel=(0., 0., 0.), *, max_tilt_rad=
         raise ValueError("gravity must be positive")
     if len(wind_accel) != 3 or any(not math.isfinite(x) for x in wind_accel):
         raise ValueError("wind estimate must contain three finite values")
-    if len(target_xy) != 2 or any(not math.isfinite(x) for x in target_xy):
+    if len(target_xy) != 2 or len(target_velocity_xy) != 2 or any(not math.isfinite(x) for x in (*target_xy, *target_velocity_xy)):
         raise ValueError("target must contain two finite coordinates")
     yaw = euler(state.quaternion)[2]
-    ax = clamp(-1.2*(state.position_m[0]-target_xy[0]) - 1.8*state.velocity_m_s[0] - clamp(wind_accel[0], -2., 2.), -4., 4.)
-    ay = clamp(-1.2*(state.position_m[1]-target_xy[1]) - 1.8*state.velocity_m_s[1] - clamp(wind_accel[1], -2., 2.), -4., 4.)
+    ax = clamp(-1.2*(state.position_m[0]-target_xy[0]) - 1.8*(state.velocity_m_s[0]-target_velocity_xy[0]) - clamp(wind_accel[0], -2., 2.), -4., 4.)
+    ay = clamp(-1.2*(state.position_m[1]-target_xy[1]) - 1.8*(state.velocity_m_s[1]-target_velocity_xy[1]) - clamp(wind_accel[1], -2., 2.), -4., 4.)
     forward = math.cos(yaw)*ax + math.sin(yaw)*ay
     left = -math.sin(yaw)*ax + math.cos(yaw)*ay
     # Limit the acceleration-vector magnitude, not merely each Euler angle.
@@ -62,11 +62,11 @@ def desired_horizontal_attitude(state, wind_accel=(0., 0., 0.), *, max_tilt_rad=
 
 def baseline_control(p: QuadParams, state: State3D | KinematicMeasurement, measured_gyro,
                      efficiency=(1.,1.,1.,1.), wind_accel=(0.,0.,0.), *, max_tilt_rad=math.radians(25),
-                     target_xy=(0., 0.)):
+                     target_xy=(0., 0.), target_velocity_xy=(0., 0.)):
     """Cascaded horizontal position, attitude and altitude PD on measurements."""
     roll, pitch, yaw = euler(state.quaternion)
     roll_target, pitch_target = desired_horizontal_attitude(state, wind_accel, max_tilt_rad=max_tilt_rad,
-                                                            gravity_m_s2=p.gravity_m_s2, target_xy=target_xy)
+                                                            gravity_m_s2=p.gravity_m_s2, target_xy=target_xy, target_velocity_xy=target_velocity_xy)
     z_acc = clamp(2.0*(1.0-state.position_m[2]) - 2.2*state.velocity_m_s[2], -4., 4.)
     vertical_fraction = max(0.3, rotate(state.quaternion, (0.,0.,1.))[2])
     collective = p.mass_kg*(p.gravity_m_s2 + z_acc - clamp(wind_accel[2], -3., 3.))/vertical_fraction
